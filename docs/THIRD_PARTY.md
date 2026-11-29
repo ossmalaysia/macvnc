@@ -39,13 +39,16 @@ red HEVC test image was generated locally; it contains no captured desktop.
 ## FFmpeg runtime
 
 The Windows package dynamically loads FFmpeg 7 (`avcodec-61`, `avutil-59`,
-`swscale-8`, with the distribution's dependent DLLs). The pinned BtbN archive is:
+`swscale-8`, with the distribution's dependent DLLs). The pinned BtbN archives,
+both from the same autobuild and FFmpeg commit, are:
 
-`ffmpeg-n7.1.5-12-g1fdbca85aa-win64-lgpl-shared-7.1.zip`
+- Windows x64: `ffmpeg-n7.1.5-12-g1fdbca85aa-win64-lgpl-shared-7.1.zip`
+  SHA-256: `0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0`
+- Windows arm64 (test builds): `ffmpeg-n7.1.5-12-g1fdbca85aa-winarm64-lgpl-shared-7.1.zip`
+  SHA-256: `d4c07a990ae4a0b185481cba63b2ff1b621fbec39c0c5c8d9b043f5efacfd09d`
 
-SHA-256: `0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0`
-
-The selected archive contains the **LGPL version 3** text. This differs from
+The packaging script picks the archive that matches the executable's PE machine
+type. Each selected archive contains the **LGPL version 3** text. This differs from
 FFmpeg's usual LGPL-2.1-or-later baseline because build configuration determines
 the applicable license. The package preserves that exact text as
 `FFMPEG-LICENSE.txt` and supplies the GPLv3 text incorporated by LGPLv3 as
