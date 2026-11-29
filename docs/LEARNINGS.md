@@ -43,7 +43,8 @@ until this file changes. Promote anything that changes _how_ agents work into AG
 - The Linux synthetic UI check (`--smoke-ui` under `xvfb-run`) needs `libxkbcommon-x11-0`; without
   it winit panics before the app starts — install it rather than reading that as a regression.
 - `cargo audit` failures come from `Cargo.lock`, so they fail on `main` too; fix them by upgrading
-  (`zip` 4→9 changed `ZipFile::name()` to return `Result`), not by waiting.
+  (`zip` 4→9 changed `ZipFile::name()` to return `Result`), not by waiting. If
+  `cargo update -p <crate>` reports "Locking 0 packages", use `--precise <fixed version>`.
 - Major RustCrypto/rand Dependabot bumps fail to compile and need code changes, not a merge:
   `aes` 0.9 (`cipher` 0.5) renamed `BlockEncrypt`/`BlockDecrypt` to `BlockCipherEncrypt`/`Decrypt`
   and swapped `GenericArray` for `hybrid-array` (`(&mut [u8; 16]).into()`); `rand` 0.10 replaced
