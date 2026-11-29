@@ -136,7 +136,6 @@ pub(crate) fn media_options(
     audio_ssrc: u32,
     audio_send: &[u8; 46],
 ) -> Result<Vec<u8>> {
-    use rand::RngCore;
     let audio = offer(8, audio_ssrc)?;
     let video = offer(7, ssrc)?;
     let size = audio.len() + video.len() + 0xd8;
@@ -147,7 +146,7 @@ pub(crate) fn media_options(
     put32(&mut out, 6, if fps >= 60 { 7 } else { 3 });
     put16(&mut out, 10, audio.len() as u16);
     put16(&mut out, 12, video.len() as u16);
-    rand::rngs::OsRng.fill_bytes(&mut out[0x14..0x80]);
+    crate::os_random(&mut out[0x14..0x80])?;
     out[0x24..0x52].copy_from_slice(audio_send);
     out[0x80..0x80 + audio.len()].copy_from_slice(&audio);
     let p = 0x80 + audio.len();
