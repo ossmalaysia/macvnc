@@ -52,6 +52,10 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   `aes` 0.9 (`cipher` 0.5) renamed `BlockEncrypt`/`BlockDecrypt` to `BlockCipherEncrypt`/`Decrypt`
   and swapped `GenericArray` for `hybrid-array` (`(&mut [u8; 16]).into()`); `rand` 0.10 replaced
   `OsRng` with the fallible `rngs::SysRng` (`TryRng::try_fill_bytes`, so return the error, don't panic).
+- Windows arm64 builds run natively on the `windows-11-arm` runner (tests and the HEVC decode test
+  included); FFmpeg is loaded at runtime, so only the bundled DLLs differ. `package-rust.ps1` picks
+  the FFmpeg archive from the exe's PE machine (`0x8664`/`0xAA64`) — never from a flag that can drift.
+  The in-app updater is x64-only, so arm64 needs its own release/updater work before shipping.
 - Keep `hp-media` on `aes` 0.8 until `ctr` moves to `cipher` 0.5 — the SRTP CTR mode is pinned to it.
 - macOS can run the workspace tests and clippy; a failed rustup install leaves a half-written
   `~/.rustup/toolchains/stable-*` that conflicts on `cargo-fmt` — move it aside and reinstall.

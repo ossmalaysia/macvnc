@@ -1,17 +1,35 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $runtime = Join-Path $repo 'rust/runtime'
-$archive = Join-Path $runtime 'ffmpeg7.zip'
-$version = 'ffmpeg-n7.1.5-12-g1fdbca85aa-win64-lgpl-shared-7.1'
+$exe = Join-Path $repo 'target/release/macvnc-app.exe'
+
+# Package FFmpeg for the architecture the executable was actually built for,
+# read from its PE header, so an x64 exe can never ship arm64 DLLs or vice versa.
+# Both archives come from the same BtbN autobuild of FFmpeg n7.1.5 (LGPL).
+$ffmpegBuilds = @{
+    0x8664 = @{ Arch='x64';   Asset='win64';    Sha256='0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0' }
+    0xAA64 = @{ Arch='arm64'; Asset='winarm64'; Sha256='d4c07a990ae4a0b185481cba63b2ff1b621fbec39c0c5c8d9b043f5efacfd09d' }
+}
+$header = [System.IO.File]::ReadAllBytes($exe)
+$pe = [BitConverter]::ToInt32($header, 0x3c)
+if ($header.Length -lt $pe + 6 -or [Text.Encoding]::ASCII.GetString($header, $pe, 4) -ne "PE`0`0") { throw 'macvnc-app.exe is not a PE executable' }
+$machine = [int][BitConverter]::ToUInt16($header, $pe + 4)
+$build = $ffmpegBuilds[$machine]
+if (-not $build) { throw ('Unsupported executable machine type 0x{0:X4}' -f $machine) }
+$arch = $build.Arch
+$version = "ffmpeg-n7.1.5-12-g1fdbca85aa-$($build.Asset)-lgpl-shared-7.1"
+$archive = Join-Path $runtime "$version.zip"
 $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/$version.zip"
-$sha256 = '0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0'
+$sha256 = $build.Sha256
 $extracted = Join-Path $runtime $version
 $package = Join-Path $repo 'dist/macvnc-rust'
 New-Item -ItemType Directory -Force $runtime,$package | Out-Null
 if (-not (Test-Path -LiteralPath $archive)) { Invoke-WebRequest $url -OutFile $archive }
 if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) { throw 'FFmpeg archive checksum mismatch' }
 if (-not (Test-Path -LiteralPath "$extracted/bin/avcodec-61.dll")) { Expand-Archive -LiteralPath $archive -DestinationPath $runtime -Force }
-Copy-Item -LiteralPath "$repo/target/release/macvnc-app.exe" -Destination $package
+# A reused dist folder may still hold the other architecture's DLLs.
+Get-ChildItem -LiteralPath $package -Filter '*.dll' -File | Remove-Item
+Copy-Item -LiteralPath $exe -Destination $package
 Get-ChildItem -LiteralPath "$extracted/bin" -Filter '*.dll' | Copy-Item -Destination $package
 Copy-Item -LiteralPath "$extracted/LICENSE.txt" -Destination "$package/FFMPEG-LICENSE.txt"
 Copy-Item -LiteralPath "$repo/LICENSE" -Destination "$package/LICENSE.txt"
@@ -21,7 +39,7 @@ $appManifest = Get-Content -LiteralPath "$repo/rust/crates/macvnc-app/Cargo.toml
 $appVersion = [regex]::Match($appManifest, '(?m)^version\s*=\s*"([^"]+)"\s*$').Groups[1].Value
 if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid native app version for update metadata' }
 $runtimeFiles = @(Get-ChildItem -LiteralPath $package -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
-@{ schema=1; version=$appVersion; target='windows-x64'; runtime=$runtimeFiles } | ConvertTo-Json | Set-Content -Encoding ascii "$package/UPDATE.json"
+@{ schema=1; version=$appVersion; target="windows-$arch"; runtime=$runtimeFiles } | ConvertTo-Json | Set-Content -Encoding ascii "$package/UPDATE.json"
 
 # Bundle the working-tree source: the rewritten application may not yet exist
 # in any public Git revision. Deliberately enumerate source roots, never copy
@@ -110,4 +128,4 @@ This build uses FFmpeg under LGPLv3. See FFMPEG-LICENSE.txt and FFMPEG-GPL-3.0.t
 FFmpeg source and build recipes: source/third-party/ffmpeg/.
 The DLLs remain replaceable. No credentials or desktop captures are included.
 "@ | Set-Content -Encoding utf8 "$package/README.txt"
-Write-Output "Native package ready: $package"
+Write-Output "Native package ready ($arch): $package"

@@ -39,3 +39,56 @@ jobs:
             dist/MacVNC-Setup-*-win-x64.exe
           if-no-files-found: error
           retention-days: 7
+  windows-arm64:
+    # Native Windows on Arm build for testers on arm64 devices. Software decode
+    # only (FFmpeg n7.1.5 winarm64). Not wired into releases or the updater yet:
+    # the in-app updater stays x64-only (updater/mod.rs), so this build never
+    # replaces itself with x64 files.
+    name: Native Windows arm64 checks
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Ensure a native arm64 Rust toolchain
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $base = 'https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe'
+            Invoke-WebRequest $base -OutFile rustup-init.exe
+            Invoke-WebRequest "$base.sha256" -OutFile rustup-init.exe.sha256
+            $expected = ((Get-Content rustup-init.exe.sha256 -Raw).Trim() -split '\s+')[0]
+            if ((Get-FileHash rustup-init.exe -Algorithm SHA256).Hash -ne $expected) { throw 'rustup-init checksum mismatch' }
+            ./rustup-init.exe -y --profile minimal --default-host aarch64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'rustup-init failed' }
+            Join-Path $env:USERPROFILE '.cargo\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          } else {
+            # A preinstalled x64 rustup would build x64 binaries under emulation.
+            rustup set default-host aarch64-pc-windows-msvc
+          }
+      - name: Verify the toolchain targets arm64
+        shell: pwsh
+        run: |
+          rustup show
+          $hostLine = (rustc -vV | Select-String '^host:').ToString()
+          if ($hostLine -notmatch 'aarch64-pc-windows-msvc') { throw "Expected a native arm64 toolchain, got '$hostLine'" }
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: ./scripts/build-rust.ps1 -Package
+        shell: pwsh
+      - name: Test native HEVC decoder on arm64
+        shell: pwsh
+        run: |
+          $identity = Get-Content dist/macvnc-rust/UPDATE.json -Raw | ConvertFrom-Json
+          if ($identity.target -ne 'windows-arm64') { throw "Packaged target is '$($identity.target)', expected windows-arm64" }
+          $env:MACVNC_FFMPEG_DIR = Join-Path $pwd 'dist/macvnc-rust'
+          cargo test -p hp-media --test native_decode --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Native decoder test failed' }
+          Compress-Archive -Path dist/macvnc-rust -DestinationPath dist/macvnc-rust-windows-arm64.zip -Force
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macvnc-rust-windows-arm64
+          path: dist/macvnc-rust-windows-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
