@@ -1,5 +1,5 @@
 use aes::{
-    cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit},
+    cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
     Aes128,
 };
 use anyhow::{ensure, Result};
@@ -50,12 +50,12 @@ impl RecordLayer {
         hash.update(self.enc_seq.to_be_bytes());
         hash.update(&p[..size - 20]);
         p[size - 20..].copy_from_slice(&hash.finalize());
-        let cipher = Aes128::new(GenericArray::from_slice(&self.key));
+        let cipher = Aes128::new((&self.key).into());
         for block in p.as_chunks_mut::<16>().0 {
             for (b, iv) in block.iter_mut().zip(self.enc_iv) {
                 *b ^= iv;
             }
-            cipher.encrypt_block(GenericArray::from_mut_slice(block));
+            cipher.encrypt_block(block.into());
             self.enc_iv.copy_from_slice(block);
         }
         self.enc_seq = self
@@ -77,12 +77,12 @@ impl RecordLayer {
             "invalid encrypted record length"
         );
         self.failed = true;
-        let cipher = Aes128::new(GenericArray::from_slice(&self.key));
+        let cipher = Aes128::new((&self.key).into());
         let mut p = Zeroizing::new(ct.to_vec());
         for block in p.as_chunks_mut::<16>().0 {
             let mut next = [0; 16];
             next.copy_from_slice(block);
-            cipher.decrypt_block(GenericArray::from_mut_slice(block));
+            cipher.decrypt_block(block.into());
             for (b, iv) in block.iter_mut().zip(self.dec_iv) {
                 *b ^= iv;
             }
@@ -110,8 +110,7 @@ pub fn unwrap(key: &[u8; 16], data: &[u8]) -> Result<[u8; 16]> {
     ensure!(data.len() == 16, "invalid wrapped key block length");
     let mut out = [0; 16];
     out.copy_from_slice(data);
-    Aes128::new(GenericArray::from_slice(key))
-        .decrypt_block(GenericArray::from_mut_slice(&mut out));
+    Aes128::new(key.into()).decrypt_block((&mut out).into());
     Ok(out)
 }
 

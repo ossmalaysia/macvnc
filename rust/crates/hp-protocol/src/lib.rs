@@ -9,13 +9,13 @@ pub mod pasteboard;
 pub mod record;
 mod udp;
 use aes::{
-    cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit},
+    cipher::{BlockCipherEncrypt, KeyInit},
     Aes128,
 };
 use anyhow::{bail, ensure, Context, Result};
 use md5::{Digest, Md5};
 use num_bigint::BigUint;
-use rand::RngCore;
+use rand::TryRng;
 use record::RecordLayer;
 use std::{
     io::{ErrorKind, Read, Write},
@@ -233,12 +233,12 @@ impl HpConnection {
         }
         let mut video_send_key = Zeroizing::new([0; 46]);
         let mut video_receive_key = Zeroizing::new([0; 46]);
-        rand::rngs::OsRng.fill_bytes(&mut *video_send_key);
-        rand::rngs::OsRng.fill_bytes(&mut *video_receive_key);
+        os_random(&mut *video_send_key)?;
+        os_random(&mut *video_receive_key)?;
         let video_ssrc = rand::random();
         let audio_ssrc = rand::random();
         let mut audio_send_key = Zeroizing::new([0; 46]);
-        rand::rngs::OsRng.fill_bytes(&mut *audio_send_key);
+        os_random(&mut *audio_send_key)?;
         // Leave the metadata records buffered in TCP: the persistent parser drains
         // them alongside media, so no fixed pre-stream delay loses the first IDR.
         video_socket.send(&[0])?;
@@ -539,6 +539,13 @@ fn version(s: &mut TcpStream) -> Result<Vec<u8>> {
     ensure!(n > 0, "Mac refused the connection before authentication");
     read_n(s, n)
 }
+/// Fills key material, SSRC salts and DH exponents straight from the OS CSPRNG.
+/// A failure is returned instead of panicking so the connection aborts cleanly.
+pub(crate) fn os_random(buf: &mut [u8]) -> Result<()> {
+    rand::rngs::SysRng
+        .try_fill_bytes(buf)
+        .context("operating system random number generator failed")
+}
 fn padded(n: BigUint, len: usize) -> Result<Vec<u8>> {
     let b = Zeroizing::new(n.to_bytes_be());
     ensure!(b.len() <= len, "DH value overflow");
@@ -575,7 +582,7 @@ fn authenticate(
         "invalid Apple DH parameters"
     );
     let mut random = Zeroizing::new(vec![0; prime.len()]);
-    rand::rngs::OsRng.fill_bytes(&mut random);
+    os_random(&mut random)?;
     let x = BigUint::from_bytes_be(&random);
     random.zeroize();
     let ours = padded(g.modpow(&x, &p), prime.len())?;
@@ -583,14 +590,14 @@ fn authenticate(
     let key = Zeroizing::new(<[u8; 16]>::from(Md5::digest(&*secret)));
     secret.zeroize();
     let mut plain = Zeroizing::new([0; 128]);
-    rand::rngs::OsRng.fill_bytes(&mut *plain);
+    os_random(&mut *plain)?;
     plain[..user.len()].copy_from_slice(user.as_bytes());
     plain[user.len()] = 0;
     plain[64..64 + password.len()].copy_from_slice(password.as_bytes());
     plain[64 + password.len()] = 0;
-    let cipher = Aes128::new(GenericArray::from_slice(&key[..]));
+    let cipher = Aes128::new((&*key).into());
     for block in plain.as_chunks_mut::<16>().0 {
-        cipher.encrypt_block(GenericArray::from_mut_slice(block));
+        cipher.encrypt_block(block.into());
     }
     let mut response = Zeroizing::new(plain.to_vec());
     plain.zeroize();
@@ -721,7 +728,7 @@ mod tests {
     }
     #[test]
     fn credential_layout_and_shared_key_match_server() {
-        use aes::cipher::BlockDecrypt;
+        use aes::cipher::BlockCipherDecrypt;
         // Small synthetic DH group keeps this an offline framing fixture. The
         // production connection separately requires 64..=512 byte DH parameters.
         let (response, key) = authenticate(2, &[23], &[9], "alice", "example-only").unwrap();
@@ -730,9 +737,9 @@ mod tests {
         let expected: [u8; 16] = Md5::digest([shared as u8]).into();
         assert_eq!(*key, expected);
         let mut plaintext = response[..128].to_vec();
-        let cipher = Aes128::new(GenericArray::from_slice(&expected));
+        let cipher = Aes128::new((&expected).into());
         for block in plaintext.as_chunks_mut::<16>().0 {
-            cipher.decrypt_block(GenericArray::from_mut_slice(block));
+            cipher.decrypt_block(block.into());
         }
         assert_eq!(&plaintext[..6], b"alice\0");
         assert_eq!(&plaintext[64..77], b"example-only\0");
