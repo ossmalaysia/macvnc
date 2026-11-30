@@ -1,13 +1,14 @@
 use anyhow::{bail, Context, Result};
 use hp_media::{
     build_empty_sr, build_fir, build_fir_legacy, build_pli, build_rr, is_rtcp, Compositor,
-    Depacketizer, HevcDecoder, RgbaFrame, SrtcpSender, SrtpReceiver, SrtpSender,
+    DecoderBackend, Depacketizer, HardwareDecode, HardwareFallback, HardwareOutcome, HevcDecoder,
+    RgbaFrame, SrtcpSender, SrtpReceiver, SrtpSender,
 };
 use serde::Serialize;
 use std::{
     io::ErrorKind,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender},
         Arc, Mutex,
     },
@@ -23,6 +24,7 @@ pub struct ConnectOptions {
     pub width: u16,
     pub height: u16,
     pub fps: u16,
+    pub hardware_decode: HardwareDecode,
 }
 impl Drop for ConnectOptions {
     fn drop(&mut self) {
@@ -63,6 +65,10 @@ pub struct Backend {
     pub commands: CommandSender,
     pub events: Receiver<Event>,
     pub latest: Arc<Mutex<Option<RgbaFrame>>>,
+    /// The UI returns uploaded RGBA buffers here for decoder reuse.
+    pub recycle: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Pictures the UI has drawn; diagnostics report presented fps from it.
+    pub presented: Arc<AtomicU64>,
     pub transfers: crate::transfer::Client,
 }
 pub struct CommandSender {
@@ -118,6 +124,9 @@ pub struct ProbeReport {
     pub decode_errors: u64,
     pub reference_errors: u64,
     pub decoder_log_errors: u64,
+    pub ffmpeg_release: u32,
+    pub hardware_decode: bool,
+    pub hardware_fallbacks: u64,
     pub suppressed_pictures: u64,
     pub injected_packet_loss: u64,
     pub recovery_after_loss_seconds: Option<f64>,
@@ -129,6 +138,16 @@ pub struct ProbeReport {
     pub network_rtt_ms: Option<f64>,
     pub elapsed_seconds: f64,
     pub peak_frame_bytes: usize,
+    /// Cumulative session-thread time per stage, in milliseconds: UDP receive,
+    /// SRTP and reassembly; decoder (without conversion); swscale conversion;
+    /// compositor update; snapshot, checks and hand-off to the UI.
+    pub receive_ms: f64,
+    pub decode_ms: f64,
+    pub convert_ms: f64,
+    pub compose_ms: f64,
+    pub publish_ms: f64,
+    /// Pictures the UI drew in this session.
+    pub presented_frames: u64,
     pub media_diagnostics: String,
 }
 /// Input commands the backend can hold. A full queue cancels the session rather
@@ -144,6 +163,10 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
     let (tx, events) = mpsc::channel();
     let latest = Arc::new(Mutex::new(None));
     let output = latest.clone();
+    let recycle = Arc::new(Mutex::new(None));
+    let returned = recycle.clone();
+    let presented = Arc::new(AtomicU64::new(0));
+    let drawn = presented.clone();
     let transfers = crate::transfer::Client::default();
     let transfer_worker = transfers.clone();
     std::thread::spawn(move || {
@@ -161,6 +184,8 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
                     SessionContext {
                         probe: None,
                         transfers: &transfer_worker,
+                        recycle: Some(&returned),
+                        presented: Some(&drawn),
                     },
                 );
                 *output.lock().unwrap() = None;
@@ -179,6 +204,8 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
         commands,
         events,
         latest,
+        recycle,
+        presented,
         transfers,
     }
 }
@@ -192,6 +219,8 @@ struct ProbeOptions {
 struct SessionContext<'a> {
     probe: Option<ProbeOptions>,
     transfers: &'a crate::transfer::Client,
+    recycle: Option<&'a Mutex<Option<Vec<u8>>>>,
+    presented: Option<&'a AtomicU64>,
 }
 
 pub fn probe(
@@ -216,8 +245,19 @@ pub fn probe(
                 wake_display,
             }),
             transfers: &crate::transfer::Client::default(),
+            recycle: None,
+            presented: None,
         },
     )
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+/// Diagnostic black/transparent checks look at every 61st pixel (a prime stride,
+/// so no column pattern aliases) instead of scanning the whole picture twice.
+fn sampled_all(pixels: &[u8], test: impl Fn(&[u8; 4]) -> bool) -> bool {
+    pixels.as_chunks::<4>().0.iter().step_by(61).all(test)
 }
 
 fn run_session(
@@ -230,12 +270,23 @@ fn run_session(
     context: SessionContext<'_>,
 ) -> Result<ProbeReport> {
     let probe = context.probe;
+    let presented = context.presented;
+    let presented_base = presented.map_or(0, |count| count.load(Ordering::Relaxed));
     let limit = probe.map(|p| p.duration);
     if cancelled.load(Ordering::Acquire) {
         return Ok(ProbeReport::default());
     }
     // Check decoder availability before using a real account password.
-    let mut decoder = HevcDecoder::new().context("Native HEVC decoder initialization failed")?;
+    // Hardware decode is opt-in (MACVNC_HW_DECODE=nvdec) and always falls back
+    // to software; once it falls back, this session does not retry it.
+    let mut hardware = opts.hardware_decode;
+    let mut hardware_health = HardwareFallback::default();
+    let mut decoder =
+        HevcDecoder::open(hardware).context("Native HEVC decoder initialization failed")?;
+    let hardware_unavailable = decoder.fallback_reason().map(str::to_owned);
+    if hardware_unavailable.is_some() {
+        hardware = HardwareDecode::Off;
+    }
     let mut connection = hp_protocol::HpConnection::connect(hp_protocol::ConnectOptions {
         host: std::mem::take(&mut opts.host),
         port: opts.port,
@@ -266,8 +317,16 @@ fn run_session(
         authenticated: true,
         width,
         height,
+        ffmpeg_release: decoder.ffmpeg_release(),
+        hardware_decode: decoder.backend() == DecoderBackend::Nvdec,
+        hardware_fallbacks: u64::from(hardware_unavailable.is_some()),
         ..Default::default()
     };
+    if let Some(reason) = hardware_unavailable {
+        let _ = events.send(Event::Status(format!(
+            "Hardware decode unavailable ({reason}) · using software decode"
+        )));
+    }
     let began = Instant::now();
     let mut last_feedback = began - Duration::from_secs(1);
     let mut last_latency = began - Duration::from_secs(1);
@@ -334,7 +393,7 @@ fn run_session(
                 .as_ref()
                 .map_or(1, |c| usize::from(c.tile_count));
             compositor = Compositor::new(width, height, tiles)?;
-            decoder = HevcDecoder::new()?;
+            decoder = HevcDecoder::open(hardware)?;
             depacketizer = Depacketizer::new(tiles);
             // Keys and SRTP replay state remain valid across a same-key re-offer.
             generation = None;
@@ -357,6 +416,7 @@ fn run_session(
                 Err(e) => return Err(e.into()),
             }
         }
+        let receive_started = Instant::now();
         let mut units = Vec::new();
         for _ in 0..512 {
             match connection.video_socket.recv(&mut packet) {
@@ -392,6 +452,10 @@ fn run_session(
             }
         }
         units.extend(depacketizer.poll(began.elapsed().as_millis() as u64));
+        report.receive_ms += ms(receive_started.elapsed());
+        if let Some(pixels) = context.recycle.and_then(|slot| slot.lock().unwrap().take()) {
+            decoder.recycle(pixels);
+        }
         for au in units {
             if cancelled.load(Ordering::Acquire) {
                 report.elapsed_seconds = began.elapsed().as_secs_f64();
@@ -411,14 +475,39 @@ fn run_session(
             if needs_keyframe {
                 // A new independently decodable picture starts a fresh reference
                 // chain. Never feed new encoder generations into an old DPB.
-                decoder = HevcDecoder::new()?;
+                decoder = HevcDecoder::open(hardware)?;
+                report.hardware_decode = decoder.backend() == DecoderBackend::Nvdec;
                 compositor = Compositor::new(width, height, tiles)?;
             }
+            let decode_started = Instant::now();
             let decoded = decoder.decode(&au);
+            let convert = decoder.take_convert_time();
+            report.convert_ms += ms(convert);
+            report.decode_ms += ms(decode_started.elapsed().saturating_sub(convert));
             let reference_errors = decoder.take_reference_errors();
             let log_errors = decoder.take_decode_errors();
             report.reference_errors += reference_errors;
             report.decoder_log_errors += log_errors;
+            if decoder.backend() == DecoderBackend::Nvdec {
+                let outcome = if decoded.is_err() || log_errors > 0 {
+                    HardwareOutcome::Failed
+                } else {
+                    HardwareOutcome::Decoded
+                };
+                if hardware_health.record(outcome) {
+                    // The next keyframe reopens the decoder, now in software.
+                    hardware = HardwareDecode::Off;
+                    report.hardware_fallbacks += 1;
+                    report.suppressed_pictures += 1;
+                    needs_keyframe = true;
+                    dirty = false;
+                    let _ = events.send(Event::Status(
+                        "Hardware decode failed · switching to software decode…".into(),
+                    ));
+                    repaint();
+                    continue;
+                }
+            }
             if decoded.is_err() || reference_errors > 0 || log_errors > 0 {
                 report.decode_errors += u64::from(decoded.is_err());
                 report.suppressed_pictures += 1;
@@ -439,14 +528,26 @@ fn run_session(
                                 loss_at.map(|at| at.elapsed().as_secs_f64());
                         }
                         if connected {
-                            let _ = events.send(Event::Status("Connected · HP / HEVC".into()));
+                            let _ = events.send(Event::Status(
+                                match decoder.backend() {
+                                    DecoderBackend::Software => "Connected · HP / HEVC",
+                                    DecoderBackend::Nvdec => "Connected · HP / HEVC · NVDEC",
+                                }
+                                .into(),
+                            ));
                         }
                     }
                     for tile in tiles {
                         report.decoded_tiles += 1;
                         report.decoded_width = tile.frame.width;
                         report.decoded_height = tile.frame.height;
-                        if compositor.update(tile)? {
+                        let compose_started = Instant::now();
+                        let changed = compositor.update(tile)?;
+                        if let Some(spare) = compositor.take_spare() {
+                            decoder.recycle(spare);
+                        }
+                        report.compose_ms += ms(compose_started.elapsed());
+                        if changed {
                             dirty = true;
                             last_frame = Instant::now();
                         }
@@ -463,22 +564,26 @@ fn run_session(
             dirty = false;
         }
         if dirty && !needs_keyframe && !cancelled.load(Ordering::Acquire) {
-            let frame = compositor.snapshot();
-            report.last_picture_black = frame
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0);
-            report.last_picture_transparent =
-                frame.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
-            report.black_pictures += u64::from(report.last_picture_black);
+            let publish_started = Instant::now();
+            let Some(frame) = compositor.take_snapshot() else {
+                bail!("Compositor published an empty canvas")
+            };
+            if diagnostics.is_some() || probe.is_some() {
+                report.last_picture_black =
+                    sampled_all(&frame.pixels, |p| p[0] == 0 && p[1] == 0 && p[2] == 0);
+                report.last_picture_transparent = sampled_all(&frame.pixels, |p| p[3] == 0);
+                report.black_pictures += u64::from(report.last_picture_black);
+            }
             report.composed_updates += 1;
             report.peak_frame_bytes = frame.pixels.len();
             // Publish once after the received batch. The replaceable slot drops
             // obsolete frames without a second timer that can halve presentation
             // rate when decode completion falls just before the timer deadline.
-            *latest.lock().unwrap() = Some(frame);
+            let replaced = latest.lock().unwrap().replace(frame);
+            if let Some(old) = replaced {
+                decoder.recycle(old.pixels);
+            }
+            report.publish_ms += ms(publish_started.elapsed());
             if !connected || geometry_pending {
                 connected = true;
                 geometry_pending = false;
@@ -564,6 +669,8 @@ fn run_session(
             if let Some(path) = &diagnostics {
                 report.media_sources = receiver.sources().len();
                 report.media_diagnostics = depacketizer.diagnostics();
+                report.presented_frames =
+                    presented.map_or(0, |count| count.load(Ordering::Relaxed) - presented_base);
                 if let Ok(json) = serde_json::to_vec_pretty(&report) {
                     let temporary = path.with_extension("tmp");
                     if std::fs::write(&temporary, json).is_ok() {

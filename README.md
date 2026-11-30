@@ -1,4 +1,4 @@
-# MacVNC v0.1.13 — native Rust HP client
+# MacVNC v0.1.14 — native Rust HP client
 
 Developed by [Anchor Sprint](https://anchorsprint.com).
 
@@ -126,8 +126,13 @@ Text clipboard works both ways. Copy on the Mac and the text lands on the
 Windows clipboard (the status line says "Copied from Mac"); pasting it back
 into the session uses the Mac's own pasteboard. Windows → Mac paste types the
 text in. Images and files are not synchronised. Experimental
-file transfer controls are available below; audio and hardware video decode are
-not implemented.
+file transfer controls are available below. Audio is not implemented yet
+([#39](https://github.com/ossmalaysia/macvnc/issues/39)).
+
+**Use GPU decoding (NVIDIA)** on the connect screen is an opt-in NVDEC video decoder for
+Turing or newer NVIDIA GPUs. It is off by default and falls back to software decoding
+when the driver or GPU cannot decode the stream. See
+[the hardware decode plan](docs/HARDWARE_DECODE_PLAN.md) for measured limits.
 
 ## Experimental file copy
 
@@ -169,7 +174,8 @@ interoperability work.
   Add authenticated audio reception, decoding, bounded playback buffering,
   audio/video synchronization, and mute/volume controls. Validate audible YouTube
   playback, synchronization, and clean audio shutdown/restart on disconnect and
-  reconnect using an authorized live session.
+  reconnect using an authorized live session. Tracked in
+  [#39](https://github.com/ossmalaysia/macvnc/issues/39).
 
 ## Architecture
 

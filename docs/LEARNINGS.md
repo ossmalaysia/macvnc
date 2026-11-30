@@ -57,8 +57,27 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   the FFmpeg archive from the exe's PE machine (`0x8664`/`0xAA64`) — never from a flag that can drift.
   The in-app updater is x64-only, so arm64 needs its own release/updater work before shipping.
 - Keep `hp-media` on `aes` 0.8 until `ctr` moves to `cipher` 0.5 — the SRTP CTR mode is pinned to it.
+- FFmpeg's `hevc_cuvid` holds every picture until the next access unit (no `CUVID_PKT_ENDOFPICTURE`,
+  n7.1 to master); end each NVDEC packet with two AUD NALs — one trailing AUD is not enough, the
+  parser only finishes a NAL at the next start code. Test NVDEC with one AU, not a stream.
+- FFmpeg 8 removed `AVFrame.key_frame`; `pts` keeps offset 136 on 64-bit only through padding, so
+  keep one `#[repr(C)]` prefix per release with `offset_of!` checks. FFmpeg 8 drops a concealed
+  missing-reference picture that FFmpeg 7 emits; assert the counter, not the frame count.
+- NVDEC rejects HEVC under 144 px per axis, so the existing 64x48/128x128 fixtures cannot test
+  it; make synthetic 4:4:4 fixtures with `hevc_nvenc -profile:v rext -pix_fmt yuv444p`.
+- Cargo is not on the Bash PATH on the Windows dev machine; call `~/.cargo/bin/cargo.exe`. Its
+  build output goes to the repository-root `target/`, not `rust/target/` — check `cargo metadata`.
+- Run `package-rust.ps1` with `pwsh`, not Windows PowerShell 5: under `$ErrorActionPreference='Stop'`
+  PowerShell 5 turns `cargo vendor`'s stderr progress into a terminating `NativeCommandError`.
 - macOS can run the workspace tests and clippy; a failed rustup install leaves a half-written
   `~/.rustup/toolchains/stable-*` that conflicts on `cargo-fmt` — move it aside and reinstall.
+
+## Media performance
+
+- Diagnose live lag from two diagnostics snapshots: if `decoded_tiles`/s keeps up with
+  `access_units`/s but `composed_updates`/s is far lower and one thread is near 100%, the cost is
+  after decode (swscale, RGBA copies, snapshot scans on the session thread), not the decoder — NVDEC
+  does not help there. Rising `dropped`/`suppressed_pictures` then follow from the busy receive loop.
 
 ## Installer and releases
 

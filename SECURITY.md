@@ -47,6 +47,11 @@ or independent security audit is claimed.
 - FFmpeg is loaded from the application directory or the explicitly configured
   developer runtime directory. Keep executable and DLL directories trusted and
   retain replaceable DLLs and their license/source notices.
+- Hardware decode is opt-in (the "Use GPU decoding" checkbox or `MACVNC_HW_DECODE=nvdec`). It sends the same
+  untrusted bitstream to NVIDIA's driver parser and decoder, which is more
+  native code outside this project's control. The app preloads `nvcuda.dll` and
+  `nvcuvid.dll` from System32 only, so FFmpeg's driver loader cannot pick up a
+  planted copy from the working directory or PATH.
 - The reverse-engineered protocol can change with macOS updates. Authentication,
   playback, input and recovery need separate live validation; passing offline
   tests does not establish interoperability or security on every Mac.
