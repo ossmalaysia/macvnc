@@ -17,7 +17,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
 - egui turns Ctrl+C/X/V into `Event::Copy/Cut/Paste` and swallows the letter key; any shortcut that
   must reach the Mac as a key (Control-C in Terminal) has to be rebuilt from those events.
 - egui eats Ctrl +, − and 0 for its own zoom unless `options.zoom_with_keyboard = false`.
-- Verify a user's "it still doesn't work" against the build they ran first: a fix on a PR branch is
+- Verify a user's "it still doesn't work" (or "no improvement") against the build they ran first —
+  check the connected process path and which diagnostics file is updating; identical window titles
+  hide a second test copy: a fix on a PR branch is
   not in any installed release (v0.1.8 had no updater, so it never received later fixes).
 
 ## Apple protocol
@@ -93,6 +95,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   a tag created with `GITHUB_TOKEN` does not trigger `on: push: tags`, so the workflow dispatches
   `release.yml` itself. Agents in this environment cannot push tags or approve the
   `github-release` environment — the owner approves publishing.
+- `main` requires an approving review and the PR author cannot approve; an agent-opened PR is
+  authored by the owner, so hand the merge to the owner (`gh pr merge --squash --admin`) — never
+  bypass the rule with `--admin` yourself.
 - After a squash merge, restart the branch from `origin/main` and reconnect it with
   `git merge -s ours origin/<branch>` instead of force-pushing (force-push is blocked).
 - Check a published release end to end: assets present, `SHA256SUMS.txt` matches the downloaded
