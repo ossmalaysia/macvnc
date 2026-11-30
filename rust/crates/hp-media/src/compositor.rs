@@ -5,6 +5,10 @@ pub struct Compositor {
     tiles: usize,
     slot_height: Option<u32>,
     seen: Vec<bool>,
+    /// The canvas buffer displaced by the last whole-canvas update.
+    spare: Option<Vec<u8>>,
+    /// The last update replaced the whole canvas (one band, same width).
+    replaced: bool,
 }
 impl Compositor {
     pub fn new(width: u32, height: u32, tiles: usize) -> Result<Self> {
@@ -20,6 +24,8 @@ impl Compositor {
             tiles,
             slot_height: None,
             seen: vec![false; tiles],
+            spare: None,
+            replaced: false,
         })
     }
     pub fn push(&mut self, t: DecodedTile) -> Result<Option<RgbaFrame>> {
@@ -37,6 +43,26 @@ impl Compositor {
         let slot = *self.slot_height.get_or_insert(t.frame.height);
         if t.frame.height != slot {
             bail!("Tile geometry changed; renegotiate stream")
+        }
+        // One band that covers the canvas: take its buffer instead of copying a
+        // full screen per picture. CTU padding rows are last, so truncation clips them.
+        if self.tiles == 1
+            && t.frame.width == self.frame.width
+            && t.frame.height >= self.frame.height
+        {
+            let mut pixels = t.frame.pixels;
+            pixels.truncate(rgba_len(self.frame.width, self.frame.height)?);
+            let old = std::mem::replace(&mut self.frame.pixels, pixels);
+            if old.capacity() > 0 {
+                self.spare = Some(old);
+            }
+            self.seen[0] = true;
+            self.replaced = true;
+            return Ok(true);
+        }
+        self.replaced = false;
+        if self.frame.pixels.is_empty() {
+            self.frame.pixels = allocate_rgba(self.frame.width, self.frame.height)?;
         }
         let y = t.tile as u32 * slot;
         if y >= self.frame.height {
@@ -57,6 +83,26 @@ impl Compositor {
     }
     pub fn snapshot(&self) -> RgbaFrame {
         self.frame.clone()
+    }
+    /// Like `snapshot`, but moves the canvas out when the last update replaced
+    /// all of it, because the next picture replaces it again. None when the
+    /// canvas was already taken and no update came since.
+    pub fn take_snapshot(&mut self) -> Option<RgbaFrame> {
+        if self.frame.pixels.is_empty() {
+            return None;
+        }
+        if !self.replaced {
+            return Some(self.snapshot());
+        }
+        Some(RgbaFrame {
+            width: self.frame.width,
+            height: self.frame.height,
+            pixels: std::mem::take(&mut self.frame.pixels),
+        })
+    }
+    /// The buffer displaced by the last whole-canvas update, for decoder reuse.
+    pub fn take_spare(&mut self) -> Option<Vec<u8>> {
+        self.spare.take()
     }
 }
 #[cfg(test)]
@@ -95,6 +141,48 @@ mod tests {
             })
             .unwrap());
         assert_eq!(c.snapshot().pixels, vec![1, 2, 3, 255]);
+    }
+    #[test]
+    fn single_band_moves_buffers_without_copies() {
+        let mut c = Compositor::new(2, 2, 1).unwrap();
+        let tile = |height: u32, v| DecodedTile {
+            tile: 0,
+            pts: 0,
+            frame: RgbaFrame {
+                width: 2,
+                height,
+                pixels: vec![v; 2 * height as usize * 4],
+            },
+        };
+        // CTU padding: a 3-row picture for a 2-row canvas keeps the first rows.
+        assert!(c.update(tile(3, 7)).unwrap());
+        assert_eq!(c.take_spare().map(|v| v.len()), Some(16));
+        let f = c.take_snapshot().unwrap();
+        assert_eq!((f.width, f.height, f.pixels), (2, 2, vec![7; 16]));
+        // Taken once: no second publish of an empty canvas.
+        assert!(c.take_snapshot().is_none());
+        // The next picture fills the empty canvas again.
+        assert!(c.update(tile(3, 9)).unwrap());
+        assert_eq!(c.take_spare(), None);
+        assert_eq!(c.take_snapshot().unwrap().pixels, vec![9; 16]);
+        // A narrower picture falls back to a copy into a fresh canvas.
+        let narrow = DecodedTile {
+            tile: 0,
+            pts: 0,
+            frame: RgbaFrame {
+                width: 1,
+                height: 3,
+                pixels: vec![5; 12],
+            },
+        };
+        assert!(c.update(narrow).unwrap());
+        let f = c.take_snapshot().unwrap();
+        assert_eq!(
+            f.pixels,
+            vec![5, 5, 5, 5, 0, 0, 0, 0, 5, 5, 5, 5, 0, 0, 0, 0]
+        );
+        // The copy path keeps its canvas for later bands.
+        assert!(c.take_snapshot().is_some());
     }
     #[test]
     fn clips_ctu_padding_and_retains_static_bands() {

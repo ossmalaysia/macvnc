@@ -1,7 +1,7 @@
-use hp_media::{AccessUnit, HevcDecoder};
-/// Explicitly invoked when FFmpeg 7 is installed. Synthetic fixture only.
+use hp_media::{AccessUnit, DecoderBackend, HardwareDecode, HevcDecoder};
+/// Explicitly invoked when FFmpeg 7 or 8 is installed. Synthetic fixture only.
 #[test]
-#[ignore = "requires FFmpeg 7 shared libraries in MACVNC_FFMPEG_DIR"]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
 fn decodes_hevc_444_and_preserves_pts() {
     let mut decoder = HevcDecoder::new().unwrap();
     let data = include_bytes!("fixtures/red-64x48.hevc").to_vec();
@@ -30,7 +30,7 @@ fn decodes_hevc_444_and_preserves_pts() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg 7 shared libraries in MACVNC_FFMPEG_DIR"]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
 fn missing_reference_is_counted_even_when_decoder_emits_a_frame() {
     let data = include_bytes!("fixtures/reference-chain-64x48.hevc");
     let starts: Vec<_> = data
@@ -58,11 +58,10 @@ fn missing_reference_is_counted_even_when_decoder_emits_a_frame() {
     assert_eq!(d.take_reference_errors(), 0);
     // Omit the middle reference picture, simulating a completely lost AU.
     let concealed = d.decode(&au(data[starts[2]..].to_vec(), 2, false)).unwrap();
-    assert_eq!(
-        concealed.len(),
-        1,
-        "libavcodec conceals and reports decode success"
-    );
+    // FFmpeg 7 conceals and reports success; FFmpeg 8 drops the picture. Both
+    // must still raise the missing-reference counter that drives recovery.
+    let expected = if d.ffmpeg_release() >= 8 { 0 } else { 1 };
+    assert_eq!(concealed.len(), expected, "FFmpeg {}", d.ffmpeg_release());
     assert!(
         d.take_reference_errors() > 0,
         "concealment must trigger recovery telemetry"
@@ -75,7 +74,7 @@ fn missing_reference_is_counted_even_when_decoder_emits_a_frame() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg 7 shared libraries in MACVNC_FFMPEG_DIR"]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
 fn multiple_slices_survive_rtp_assembly_and_match_direct_native_decode() {
     use hp_media::{Depacketizer, RtpPacket};
     let bytes = include_bytes!("fixtures/two-slices-128x128.hevc");
@@ -172,7 +171,7 @@ fn multiple_slices_survive_rtp_assembly_and_match_direct_native_decode() {
 }
 
 #[test]
-#[ignore = "requires FFmpeg 7 shared libraries in MACVNC_FFMPEG_DIR"]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
 fn malformed_parameter_set_reports_non_reference_decoder_error() {
     let mut decoder = HevcDecoder::new().unwrap();
     let _ = decoder.decode(&AccessUnit {
@@ -188,4 +187,94 @@ fn malformed_parameter_set_reports_non_reference_decoder_error() {
     assert!(decoder.take_decode_errors() > 0);
     assert_eq!(decoder.take_decode_errors(), 0);
     assert_eq!(decoder.take_reference_errors(), 0);
+}
+
+/// Opens NVDEC, or returns None on a machine without the NVIDIA driver (CI
+/// runners), so `--ignored` runs stay green there. Set MACVNC_REQUIRE_NVDEC=1
+/// on a GPU machine to make a missing driver fail instead of skip.
+fn nvdec_or_skip() -> Option<HevcDecoder> {
+    let decoder = HevcDecoder::open(HardwareDecode::Nvdec).unwrap();
+    if decoder.backend() == DecoderBackend::Nvdec {
+        return Some(decoder);
+    }
+    let reason = decoder.fallback_reason().unwrap_or_default().to_owned();
+    let required = std::env::var_os("MACVNC_REQUIRE_NVDEC").is_some_and(|v| v == "1");
+    assert!(
+        !required && reason.starts_with("NVIDIA driver library"),
+        "NVDEC fell back: {reason}"
+    );
+    eprintln!("skipped: {reason}");
+    None
+}
+
+fn key_unit(data: Vec<u8>, tile: usize, pts: i64) -> AccessUnit {
+    AccessUnit {
+        generation: 0,
+        loss_epoch: 0,
+        data,
+        tile,
+        pts,
+        rtp_timestamp: 0,
+        donl: 0,
+        key: true,
+    }
+}
+
+/// Synthetic 256x192 red HEVC Rext 4:4:4 picture encoded locally with
+/// FFmpeg hevc_nvenc. It contains no desktop content.
+#[test]
+#[ignore = "requires an NVIDIA GPU and an FFmpeg build with hevc_cuvid"]
+fn nvdec_decodes_hevc_444_and_preserves_pts() {
+    let Some(mut decoder) = nvdec_or_skip() else {
+        return;
+    };
+    let data = include_bytes!("fixtures/red-256x192-nvenc.hevc").to_vec();
+    let frames = decoder.decode(&key_unit(data, 3, 77)).unwrap();
+    assert_eq!(
+        frames.len(),
+        1,
+        "the end-of-picture trailer must make cuvid emit without the next AU"
+    );
+    let again = decoder
+        .decode(&key_unit(
+            include_bytes!("fixtures/red-256x192-nvenc.hevc").to_vec(),
+            3,
+            78,
+        ))
+        .unwrap();
+    assert_eq!(again.iter().map(|t| t.pts).collect::<Vec<_>>(), [78]);
+    let f = &frames[0];
+    assert_eq!((f.tile, f.pts), (3, 77));
+    assert_eq!((f.frame.width, f.frame.height), (256, 192));
+    for px in f.frame.pixels.as_chunks::<4>().0 {
+        assert!(px[0] > 230 && px[1] < 20 && px[2] < 20, "{px:?}");
+        assert_eq!(px[3], 255);
+    }
+    assert_eq!(decoder.take_decode_errors(), 0);
+}
+
+/// NVDEC rejects HEVC pictures narrower or shorter than 144 pixels. This is
+/// why the backend needs a runtime fallback and not only an open-time one.
+#[test]
+#[ignore = "requires an NVIDIA GPU and an FFmpeg build with hevc_cuvid"]
+fn nvdec_reports_pictures_below_its_minimum_size() {
+    let Some(mut decoder) = nvdec_or_skip() else {
+        return;
+    };
+    let data = include_bytes!("fixtures/two-slices-128x128.hevc").to_vec();
+    let result = decoder.decode(&key_unit(data, 0, 0));
+    let errors = decoder.take_decode_errors();
+    assert!(
+        result.is_err() || errors > 0,
+        "a 128x128 picture must surface as a decoder failure"
+    );
+}
+
+#[test]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
+fn software_preference_never_opens_hardware() {
+    let decoder = HevcDecoder::open(HardwareDecode::Off).unwrap();
+    assert_eq!(decoder.backend(), DecoderBackend::Software);
+    assert!(decoder.fallback_reason().is_none());
+    assert!(matches!(decoder.ffmpeg_release(), 7 | 8));
 }

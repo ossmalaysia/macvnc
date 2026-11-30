@@ -17,7 +17,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
 - egui turns Ctrl+C/X/V into `Event::Copy/Cut/Paste` and swallows the letter key; any shortcut that
   must reach the Mac as a key (Control-C in Terminal) has to be rebuilt from those events.
 - egui eats Ctrl +, − and 0 for its own zoom unless `options.zoom_with_keyboard = false`.
-- Verify a user's "it still doesn't work" against the build they ran first: a fix on a PR branch is
+- Verify a user's "it still doesn't work" (or "no improvement") against the build they ran first —
+  check the connected process path and which diagnostics file is updating; identical window titles
+  hide a second test copy: a fix on a PR branch is
   not in any installed release (v0.1.8 had no updater, so it never received later fixes).
 
 ## Apple protocol
@@ -57,8 +59,29 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   the FFmpeg archive from the exe's PE machine (`0x8664`/`0xAA64`) — never from a flag that can drift.
   The in-app updater is x64-only, so arm64 needs its own release/updater work before shipping.
 - Keep `hp-media` on `aes` 0.8 until `ctr` moves to `cipher` 0.5 — the SRTP CTR mode is pinned to it.
+- FFmpeg's `hevc_cuvid` holds every picture until the next access unit (no `CUVID_PKT_ENDOFPICTURE`,
+  n7.1 to master); end each NVDEC packet with two AUD NALs — one trailing AUD is not enough, the
+  parser only finishes a NAL at the next start code. Test NVDEC with one AU, not a stream.
+- FFmpeg 8 removed `AVFrame.key_frame`; `pts` keeps offset 136 on 64-bit only through padding, so
+  keep one `#[repr(C)]` prefix per release with `offset_of!` checks. FFmpeg 8 drops a concealed
+  missing-reference picture that FFmpeg 7 emits; assert the counter, not the frame count.
+- NVDEC rejects HEVC under 144 px per axis, so the existing 64x48/128x128 fixtures cannot test
+  it; make synthetic 4:4:4 fixtures with `hevc_nvenc -profile:v rext -pix_fmt yuv444p`.
+- CI runs `native_decode -- --ignored` on GPU-less runners: hardware tests must skip when the
+  driver DLL is absent (`MACVNC_REQUIRE_NVDEC=1` turns the skip into a failure on a GPU machine).
+- Cargo is not on the Bash PATH on the Windows dev machine; call `~/.cargo/bin/cargo.exe`. Its
+  build output goes to the repository-root `target/`, not `rust/target/` — check `cargo metadata`.
+- Run `package-rust.ps1` with `pwsh`, not Windows PowerShell 5: under `$ErrorActionPreference='Stop'`
+  PowerShell 5 turns `cargo vendor`'s stderr progress into a terminating `NativeCommandError`.
 - macOS can run the workspace tests and clippy; a failed rustup install leaves a half-written
   `~/.rustup/toolchains/stable-*` that conflicts on `cargo-fmt` — move it aside and reinstall.
+
+## Media performance
+
+- Diagnose live lag from two diagnostics snapshots: if `decoded_tiles`/s keeps up with
+  `access_units`/s but `composed_updates`/s is far lower and one thread is near 100%, the cost is
+  after decode (swscale, RGBA copies, snapshot scans on the session thread), not the decoder — NVDEC
+  does not help there. Rising `dropped`/`suppressed_pictures` then follow from the busy receive loop.
 
 ## Installer and releases
 
@@ -72,6 +95,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   a tag created with `GITHUB_TOKEN` does not trigger `on: push: tags`, so the workflow dispatches
   `release.yml` itself. Agents in this environment cannot push tags or approve the
   `github-release` environment — the owner approves publishing.
+- `main` requires an approving review and the PR author cannot approve; an agent-opened PR is
+  authored by the owner, so hand the merge to the owner (`gh pr merge --squash --admin`) — never
+  bypass the rule with `--admin` yourself.
 - After a squash merge, restart the branch from `origin/main` and reconnect it with
   `git merge -s ours origin/<branch>` instead of force-pushing (force-push is blocked).
 - Check a published release end to end: assets present, `SHA256SUMS.txt` matches the downloaded

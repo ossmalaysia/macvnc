@@ -9,6 +9,7 @@ mod updater;
 
 use backend::{Backend, Command, ConnectOptions, Event};
 use eframe::egui::{self, Color32, Key, TextureHandle};
+use hp_media::HardwareDecode;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -23,6 +24,9 @@ struct App {
     backend: Backend,
     profile: profile::Profile,
     remember: bool,
+    /// GPU (NVIDIA NVDEC) decoding for the next connection. Starts from
+    /// MACVNC_HW_DECODE; not saved with the profile yet.
+    gpu_decode: bool,
     port: String,
     status: String,
     connected: bool,
@@ -99,6 +103,7 @@ impl App {
             backend: backend::start(Arc::new(move || ctx.request_repaint())),
             profile,
             remember,
+            gpu_decode: HardwareDecode::from_env() == HardwareDecode::Nvdec,
             port,
             status,
             connected: false,
@@ -212,6 +217,11 @@ impl App {
             width,
             height,
             fps: 60,
+            hardware_decode: if self.gpu_decode {
+                HardwareDecode::Nvdec
+            } else {
+                HardwareDecode::Off
+            },
         }));
         // Remember also preserves the masked form value for explicit reconnects.
         // Profile::drop and Forget still clear it; persistence remains DPAPI-only.
@@ -282,6 +292,8 @@ impl App {
         }
         let image =
             egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+        // The pixels are copied into the image; hand the buffer back to the decoder.
+        *self.backend.recycle.lock().unwrap() = Some(rgba);
         if let Some(texture) = &mut self.texture {
             texture.set(image, egui::TextureOptions::LINEAR);
         } else {
@@ -853,6 +865,9 @@ impl eframe::App for App {
                 );
                 if self.pending_frame {
                     self.presented.push_back(now);
+                    self.backend
+                        .presented
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.pending_frame = false;
                 }
                 if self.connected && !self.cancelling {
@@ -970,6 +985,15 @@ impl eframe::App for App {
                                 ui.label(
                                     egui::RichText::new(
                                         "Fit window resizes the Mac display to match this window, up to 3840 × 2160.",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add_space(8.0);
+                                ui.checkbox(&mut self.gpu_decode, "Use GPU decoding (NVIDIA)");
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Uses NVDEC when the GPU and driver support it. Falls back to software decoding. Applies to the next connection.",
                                     )
                                     .small()
                                     .weak(),
@@ -1172,6 +1196,7 @@ fn live_smoke(args: &[String]) -> anyhow::Result<()> {
             width: 1920,
             height: 1080,
             fps: 60,
+            hardware_decode: HardwareDecode::from_env(),
         },
         seconds,
         args.iter().any(|arg| arg == "--simulate-video-loss"),
