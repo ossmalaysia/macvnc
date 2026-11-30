@@ -189,6 +189,24 @@ fn malformed_parameter_set_reports_non_reference_decoder_error() {
     assert_eq!(decoder.take_reference_errors(), 0);
 }
 
+/// Opens NVDEC, or returns None on a machine without the NVIDIA driver (CI
+/// runners), so `--ignored` runs stay green there. Set MACVNC_REQUIRE_NVDEC=1
+/// on a GPU machine to make a missing driver fail instead of skip.
+fn nvdec_or_skip() -> Option<HevcDecoder> {
+    let decoder = HevcDecoder::open(HardwareDecode::Nvdec).unwrap();
+    if decoder.backend() == DecoderBackend::Nvdec {
+        return Some(decoder);
+    }
+    let reason = decoder.fallback_reason().unwrap_or_default().to_owned();
+    let required = std::env::var_os("MACVNC_REQUIRE_NVDEC").is_some_and(|v| v == "1");
+    assert!(
+        !required && reason.starts_with("NVIDIA driver library"),
+        "NVDEC fell back: {reason}"
+    );
+    eprintln!("skipped: {reason}");
+    None
+}
+
 fn key_unit(data: Vec<u8>, tile: usize, pts: i64) -> AccessUnit {
     AccessUnit {
         generation: 0,
@@ -207,13 +225,9 @@ fn key_unit(data: Vec<u8>, tile: usize, pts: i64) -> AccessUnit {
 #[test]
 #[ignore = "requires an NVIDIA GPU and an FFmpeg build with hevc_cuvid"]
 fn nvdec_decodes_hevc_444_and_preserves_pts() {
-    let mut decoder = HevcDecoder::open(HardwareDecode::Nvdec).unwrap();
-    assert_eq!(
-        decoder.backend(),
-        DecoderBackend::Nvdec,
-        "fell back: {:?}",
-        decoder.fallback_reason()
-    );
+    let Some(mut decoder) = nvdec_or_skip() else {
+        return;
+    };
     let data = include_bytes!("fixtures/red-256x192-nvenc.hevc").to_vec();
     let frames = decoder.decode(&key_unit(data, 3, 77)).unwrap();
     assert_eq!(
@@ -244,8 +258,9 @@ fn nvdec_decodes_hevc_444_and_preserves_pts() {
 #[test]
 #[ignore = "requires an NVIDIA GPU and an FFmpeg build with hevc_cuvid"]
 fn nvdec_reports_pictures_below_its_minimum_size() {
-    let mut decoder = HevcDecoder::open(HardwareDecode::Nvdec).unwrap();
-    assert_eq!(decoder.backend(), DecoderBackend::Nvdec);
+    let Some(mut decoder) = nvdec_or_skip() else {
+        return;
+    };
     let data = include_bytes!("fixtures/two-slices-128x128.hevc").to_vec();
     let result = decoder.decode(&key_unit(data, 0, 0));
     let errors = decoder.take_decode_errors();

@@ -65,6 +65,8 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   missing-reference picture that FFmpeg 7 emits; assert the counter, not the frame count.
 - NVDEC rejects HEVC under 144 px per axis, so the existing 64x48/128x128 fixtures cannot test
   it; make synthetic 4:4:4 fixtures with `hevc_nvenc -profile:v rext -pix_fmt yuv444p`.
+- CI runs `native_decode -- --ignored` on GPU-less runners: hardware tests must skip when the
+  driver DLL is absent (`MACVNC_REQUIRE_NVDEC=1` turns the skip into a failure on a GPU machine).
 - Cargo is not on the Bash PATH on the Windows dev machine; call `~/.cargo/bin/cargo.exe`. Its
   build output goes to the repository-root `target/`, not `rust/target/` — check `cargo metadata`.
 - Run `package-rust.ps1` with `pwsh`, not Windows PowerShell 5: under `$ErrorActionPreference='Stop'`
