@@ -20,6 +20,11 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   no UDP 5353 listener, no Bonjour install, no inbound firewall rule. Send from one socket per
   IPv4 interface with `IP_MULTICAST_IF` — the default multicast route on Windows is often a
   Hyper-V/WSL/VPN adapter. `_device-info._tcp` has no PTR; ask for `<name>._device-info._tcp` TXT.
+- Prove discovery without a Mac using Avahi in a Linux container (`dbus-daemon --system --fork`,
+  `avahi-daemon -D`, `avahi-publish -s NAME _rfb._tcp 5900`, then the ignored `scan_local_network`
+  test). Lock real responder output in as hex fixtures (`AVAHI_*` in `discovery/mod.rs`) rather than
+  running a responder in CI. Avahi answers legacy-unicast queries with TTL 10 and sends no
+  device-info until asked.
 
 ## Input and keyboard
 

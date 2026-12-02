@@ -38,7 +38,9 @@ window. `--smoke-ui-seconds 30` keeps that synthetic view open longer.
 `--smoke-ui-form` shows the connect form instead, with synthetic nearby Macs and
 no network discovery; resize it short to check that the form scrolls.
 `cargo test -p macvnc-app scan_local_network -- --ignored --nocapture` runs one
-real Bonjour scan of your own network and prints what it finds.
+real Bonjour scan of your own network and prints what it finds. Without a Mac,
+advertise a test service from Avahi on Linux (`avahi-publish -s "Test Mac" _rfb._tcp 5900`)
+and run the same test.
 `--no-autoconnect` opens the normal form without connecting on launch. A browser
 fixture does not validate the native window or a real HP session.
 

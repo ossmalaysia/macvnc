@@ -649,6 +649,110 @@ mod tests {
         assert_eq!(collector.macs()[0].name, "Bad[2JMac");
     }
 
+    /// Replies captured from Avahi (a real mDNS responder) advertising two
+    /// test services, answering this module's own queries: the first browse,
+    /// then the follow-up asking for SRV, device-info TXT and A records.
+    /// Host "vm", address 192.0.2.2 (RFC 5737 documentation range).
+    const AVAHI_BROWSE: &[&str] = &[
+        "000084000001000700000000045f726662045f746370056c6f63616c00000c8001c00c000c00010000000a00",
+        "100d54657374204d6163206d696e69c00cc02d001000010000000a000100c02d002100010000000a000b0000",
+        "0000170c02766dc016c05c000100010000000a0004c0000202c00c000c00010000000a000d0a5365636f6e64",
+        "204d6163c00cc07d001000010000000a000100c07d002100010000000a000800000000170dc05c",
+    ];
+    const AVAHI_FOLLOW_UP: &[&str] = &[
+        "000084000006000800000000045f726662045f746370056c6f63616c00000c80010a5365636f6e64204d6163",
+        "c00c002180010d54657374204d6163206d696e69c00c002180010a5365636f6e64204d61630c5f6465766963",
+        "652d696e666fc011001080010d54657374204d6163206d696e69c0510010800102766dc01600018001c07800",
+        "0100010000000a0004c0000202c064001000010000000a0011106d6f64656c3d4d61636d696e69392c31c032",
+        "002100010000000a000800000000170cc078c021002100010000000a000800000000170dc078c00c000c0001",
+        "0000000a0002c032c032001000010000000a000100c00c000c00010000000a0002c021c02100100001000000",
+        "0a000100",
+    ];
+    const AVAHI_HOST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
+
+    fn hex(parts: &[&str]) -> Vec<u8> {
+        let text = parts.concat();
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn real_responder_browse_reply() {
+        let records = dns::parse(&hex(AVAHI_BROWSE)).expect("Avahi browse reply");
+        assert_eq!(records.len(), 7);
+        let mut collector = Collector::default();
+        collector.add(records, AVAHI_HOST);
+        let found: Vec<_> = collector
+            .macs()
+            .into_iter()
+            .map(|m| (m.name, m.host, m.address, m.port, m.model))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "Second Mac".into(),
+                    "vm.local".into(),
+                    AVAHI_HOST,
+                    5901,
+                    None
+                ),
+                (
+                    "Test Mac mini".into(),
+                    "vm.local".into(),
+                    AVAHI_HOST,
+                    5900,
+                    None
+                ),
+            ]
+        );
+        // Avahi sends no device-info unasked, so the next query must ask.
+        let txt: Vec<_> = collector
+            .follow_up()
+            .into_iter()
+            .filter(|q| q.1 == dns::TYPE_TXT)
+            .map(|q| q.0[0].clone())
+            .collect();
+        assert_eq!(
+            txt,
+            vec!["Second Mac".to_owned(), "Test Mac mini".to_owned()]
+        );
+    }
+
+    #[test]
+    fn real_responder_follow_up_adds_model() {
+        let mut collector = Collector::default();
+        collector.add(dns::parse(&hex(AVAHI_BROWSE)).unwrap(), AVAHI_HOST);
+        let follow_up = dns::parse(&hex(AVAHI_FOLLOW_UP)).expect("Avahi follow-up reply");
+        assert_eq!(follow_up.len(), 8);
+        collector.add(follow_up, AVAHI_HOST);
+        let models: Vec<_> = collector.macs().into_iter().map(|m| m.model).collect();
+        assert_eq!(models, vec![None, Some("Mac mini".to_owned())]);
+        // Everything known: only the periodic browse remains, plus the
+        // device-info the second service never advertised.
+        assert_eq!(collector.follow_up().len(), 2);
+    }
+
+    #[test]
+    fn real_responder_replies_survive_truncation_and_corruption() {
+        for packet in [hex(AVAHI_BROWSE), hex(AVAHI_FOLLOW_UP)] {
+            for end in 0..packet.len() {
+                assert!(dns::parse(&packet[..end]).is_none(), "accepted {end} bytes");
+            }
+            for at in 12..packet.len() {
+                let mut bad = packet.clone();
+                bad[at] ^= 0xff;
+                if let Some(records) = dns::parse(&bad) {
+                    let mut collector = Collector::default();
+                    collector.add(records, AVAHI_HOST);
+                    assert!(collector.macs().len() <= 2);
+                }
+            }
+        }
+    }
+
     /// Live check on a real network (no credentials, no connection):
     /// `cargo test -p macvnc-app scan_local_network -- --ignored --nocapture`
     #[test]
