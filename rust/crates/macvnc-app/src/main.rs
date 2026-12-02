@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod backend;
+mod discovery;
 mod input;
 mod profile;
 mod resize;
@@ -47,6 +48,8 @@ struct App {
     started: Instant,
     smoke: bool,
     smoke_duration: Duration,
+    /// Synthetic check of the connect form instead of the remote view.
+    smoke_form: bool,
     cancelling: bool,
     auto_pending: bool,
     window_drag_anchor: [Option<egui::Pos2>; 2],
@@ -57,12 +60,14 @@ struct App {
     resize: resize::Tracker,
     files: transfer_ui::Files,
     updates: updater::Updater,
+    nearby: discovery::Discovery,
 }
 impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
         smoke: bool,
         smoke_duration: Duration,
+        smoke_form: bool,
         no_autoconnect: bool,
         finish_update: Option<std::path::PathBuf>,
     ) -> Self {
@@ -122,6 +127,7 @@ impl App {
             started: Instant::now(),
             smoke,
             smoke_duration,
+            smoke_form,
             cancelling: false,
             auto_pending,
             window_drag_anchor: [None; 2],
@@ -131,10 +137,16 @@ impl App {
             resize: resize::Tracker::default(),
             files: {
                 let mut files = transfer_ui::Files::default();
-                files.open = smoke;
+                files.open = smoke && !smoke_form;
                 files
             },
             updates: updater::Updater::new(cc.egui_ctx.clone(), smoke),
+            nearby: if smoke {
+                discovery::Discovery::synthetic(synthetic_nearby())
+            } else {
+                let ctx = cc.egui_ctx.clone();
+                discovery::Discovery::new(Arc::new(move || ctx.request_repaint()))
+            },
         };
         // egui zooms its own UI on Ctrl +, - and 0 and swallows those keys.
         // They belong to the Mac (Command/Control zoom), so turn that off.
@@ -150,6 +162,57 @@ impl App {
             }
         }
         app
+    }
+    /// Lists Macs found on the local network; picking one fills the address.
+    fn nearby_ui(&mut self, ui: &mut egui::Ui) {
+        let nearby = self.nearby.snapshot();
+        ui.horizontal(|ui| {
+            ui.label("Nearby Macs");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if nearby.scanning {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Searching…").small().weak());
+                } else if ui
+                    .small_button("⟳ Refresh")
+                    .on_hover_text("Search the local network for Macs with Screen Sharing on")
+                    .clicked()
+                {
+                    self.nearby.refresh();
+                }
+            });
+        });
+        let port = self.port.parse::<u16>().ok();
+        for mac in &nearby.macs {
+            let address = mac.address.to_string();
+            let selected = self.profile.host.trim() == address && port == Some(mac.port);
+            let detail = match (&mac.model, mac.port) {
+                (Some(model), 5900) => format!("{model} · {address}"),
+                (Some(model), port) => format!("{model} · {address}:{port}"),
+                (None, 5900) => address.clone(),
+                (None, port) => format!("{address}:{port}"),
+            };
+            let text = egui::RichText::new(format!("🖥  {}    ", mac.name)).strong();
+            let response = ui
+                .add_sized(
+                    [ui.available_width(), 30.0],
+                    egui::Button::new(text).selected(selected).shortcut_text(
+                        egui::RichText::new(detail)
+                            .small()
+                            .color(Color32::from_gray(165)),
+                    ),
+                )
+                .on_hover_text(format!("{} · use this Mac's address", mac.host));
+            if response.clicked() {
+                self.profile.host = address;
+                self.port = mac.port.to_string();
+            }
+        }
+        if nearby.macs.is_empty() && nearby.scanned && !nearby.scanning {
+            let message = nearby.error.as_deref().unwrap_or(
+                "No Macs found. On the Mac, turn on Screen Sharing in System Settings → General → Sharing, or type its address below.",
+            );
+            ui.label(egui::RichText::new(message).small().weak());
+        }
     }
     fn send(&self, command: Command) {
         let _ = self.backend.commands.send(command);
@@ -714,7 +777,7 @@ impl eframe::App for App {
                 latest = Some((frame.width, frame.height, frame.pixels));
             }
         }
-        if self.smoke && self.started.elapsed() < self.smoke_duration {
+        if self.smoke && !self.smoke_form && self.started.elapsed() < self.smoke_duration {
             let phase = (self.started.elapsed().as_millis() / 16) as u8;
             let mut rgba = vec![0; 640 * 360 * 4];
             for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -874,6 +937,13 @@ impl eframe::App for App {
                     self.remote_input(ctx, &response);
                 }
             } else {
+                if !self.connecting {
+                    self.nearby.tick();
+                }
+                // Short windows scroll instead of hiding Connect below the edge.
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(38.0);
                     ui.label(
@@ -890,7 +960,7 @@ impl eframe::App for App {
                     );
                     ui.add_space(24.0);
                     egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(430.0);
+                        ui.set_width(430.0_f32.min(ui.available_width() - 24.0).max(240.0));
                         ui.vertical(|ui| {
                             ui.add_enabled_ui(!self.connecting, |ui| {
                                 ui.label(
@@ -899,6 +969,8 @@ impl eframe::App for App {
                                         .strong()
                                         .color(Color32::from_gray(145)),
                                 );
+                                ui.add_space(10.0);
+                                self.nearby_ui(ui);
                                 ui.add_space(10.0);
                                 ui.label("Mac address");
                                 ui.add(
@@ -920,7 +992,7 @@ impl eframe::App for App {
                                         ui.label("Account name");
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.profile.username)
-                                                .desired_width(305.0),
+                                                .desired_width(ui.available_width()),
                                         );
                                     });
                                 });
@@ -1046,7 +1118,9 @@ impl eframe::App for App {
                         .small()
                         .weak(),
                     );
+                    ui.add_space(16.0);
                 });
+                    });
             }
         });
         ctx.request_repaint_after(Duration::from_millis(100));
@@ -1077,7 +1151,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let smoke = args.iter().any(|arg| arg == "--smoke-ui");
+    let smoke_form = args.iter().any(|arg| arg == "--smoke-ui-form");
+    let smoke = smoke_form || args.iter().any(|arg| arg == "--smoke-ui");
     let smoke_seconds = option_value(&args, "--smoke-ui-seconds")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(3)
@@ -1105,11 +1180,33 @@ fn main() -> eframe::Result {
                 cc,
                 smoke,
                 Duration::from_secs(smoke_seconds),
+                smoke_form,
                 no_autoconnect,
                 finish_update,
             )))
         }),
     )
+}
+
+/// Documentation-range addresses (RFC 5737) for the synthetic UI check.
+fn synthetic_nearby() -> Vec<discovery::NearbyMac> {
+    use std::net::Ipv4Addr;
+    vec![
+        discovery::NearbyMac {
+            name: "Studio Mac mini".into(),
+            host: "studio.local".into(),
+            address: Ipv4Addr::new(192, 0, 2, 10),
+            port: 5900,
+            model: Some("Mac mini".into()),
+        },
+        discovery::NearbyMac {
+            name: "Design MacBook Pro".into(),
+            host: "design.local".into(),
+            address: Ipv4Addr::new(192, 0, 2, 24),
+            port: 5900,
+            model: Some("MacBook Pro".into()),
+        },
+    ]
 }
 
 fn window_drag(

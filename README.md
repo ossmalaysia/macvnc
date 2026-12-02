@@ -101,6 +101,15 @@ Use the Mac address, port 5900 and an allowed macOS account. HP uses TCP 5900 an
 UDP media; use a trusted, low-latency network. It can create a virtual display and
 change the Mac's display/session behavior.
 
+**Nearby Macs** lists Macs on the same local network that have Screen Sharing
+turned on, found with Bonjour (the discovery Finder uses), with their name, model
+and address. Click one to fill in its address and port, then enter the account and
+click Connect; nothing connects automatically. The list refreshes every 30 seconds
+while the connect screen is open, or click **Refresh**. Discovery only reaches the
+local network segment: Macs behind a router, VPN, separate VLAN or guest Wi-Fi with
+client isolation will not appear, so type their address instead. The connect screen
+scrolls when the window is too short to show every option.
+
 The Rust app imports the existing macvnc saved profile locally where Windows
 DPAPI permits it. New profiles use DPAPI and never serialize the plaintext
 password. The encrypted secret binds the destination and account; editing those
