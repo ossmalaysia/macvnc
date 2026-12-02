@@ -35,6 +35,10 @@ cargo test -p hp-media --test native_decode --locked -- --ignored
 
 For UI changes, run `cargo run -p macvnc-app -- --smoke-ui` and inspect the native
 window. `--smoke-ui-seconds 30` keeps that synthetic view open longer.
+`--smoke-ui-form` shows the connect form instead, with synthetic nearby Macs and
+no network discovery; resize it short to check that the form scrolls.
+`cargo test -p macvnc-app scan_local_network -- --ignored --nocapture` runs one
+real Bonjour scan of your own network and prints what it finds.
 `--no-autoconnect` opens the normal form without connecting on launch. A browser
 fixture does not validate the native window or a real HP session.
 

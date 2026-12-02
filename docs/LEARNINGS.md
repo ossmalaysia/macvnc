@@ -9,6 +9,18 @@ Claude Code hooks enforce the loop (`.claude/settings.json`): a failed tool call
 injects a reminder to record its lesson here, and a Stop hook blocks finishing a code-changing turn
 until this file changes. Promote anything that changes _how_ agents work into AGENTS.md.
 
+## UI
+
+- Anything on the connect screen must sit inside its `ScrollArea`: the window is resizable and a
+  short laptop screen otherwise hides Connect below the edge with no way to reach it.
+
+## Network discovery
+
+- Find Macs with legacy-unicast mDNS (query from an ephemeral port, replies come back unicast):
+  no UDP 5353 listener, no Bonjour install, no inbound firewall rule. Send from one socket per
+  IPv4 interface with `IP_MULTICAST_IF` — the default multicast route on Windows is often a
+  Hyper-V/WSL/VPN adapter. `_device-info._tcp` has no PTR; ask for `<name>._device-info._tcp` TXT.
+
 ## Input and keyboard
 
 - egui merges left/right Ctrl and drops the Windows key on Windows; read the sides with
@@ -75,6 +87,14 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   PowerShell 5 turns `cargo vendor`'s stderr progress into a terminating `NativeCommandError`.
 - macOS can run the workspace tests and clippy; a failed rustup install leaves a half-written
   `~/.rustup/toolchains/stable-*` that conflicts on `cargo-fmt` — move it aside and reinstall.
+
+- `--smoke-ui` only renders the synthetic remote view, never the connect form; use
+  `--smoke-ui-form` (synthetic nearby Macs) for connect-screen changes. Under `xvfb-run`,
+  `xdotool windowsize` plus `import -window root` gives a resize/scroll screenshot.
+- egui is pinned at 0.31: `Button::selectable`/`right_text` don't exist yet — use
+  `Button::new(..).selected(..).shortcut_text(..)`. Check the pinned version's API, not the latest docs.
+- The Windows clippy check needs `gcc-mingw-w64-x86-64` (ring's build script); in a fresh Linux
+  container install it with apt before reading a ring build failure as a code problem.
 
 ## Media performance
 

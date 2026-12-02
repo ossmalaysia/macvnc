@@ -21,7 +21,11 @@ tokio = { version = "1", features = ["rt", "time", "macros"] }
 sha2 = "0.10"
 semver = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+socket2 = "0.6"
 
 anyhow = "1"
 hp-protocol = { path = "../hp-protocol" }
 hp-media = { path = "../hp-media" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }

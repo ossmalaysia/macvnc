@@ -38,6 +38,13 @@ or independent security audit is claimed.
   acceptance. Encrypted control traffic uses Apple's legacy AES-CBC protocol.
   Apple type-30 authentication does not provide modern server identity
   verification. Encryption is not a substitute for trusting the destination.
+- Nearby Mac discovery sends multicast DNS queries for `_rfb._tcp` and
+  `_device-info._tcp` from an ephemeral UDP port on each active IPv4 interface
+  and reads the unicast replies. It sends no account names, credentials or saved
+  profile data. Replies are unauthenticated, so any device on the local network
+  can advertise a misleading name: choosing a result only fills in the address
+  and port, never connects or reuses a password bound to another host. Replies
+  are size-, count- and compression-bounded, and malformed packets are dropped.
 - Use a trusted network or a correctly configured private tunnel. Do not expose
   Screen Sharing directly to the public internet. HP needs its UDP media path
   as well as TCP; a TCP-only tunnel does not cover the full native session.
