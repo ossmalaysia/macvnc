@@ -25,6 +25,8 @@ pub struct ConnectOptions {
     pub height: u16,
     pub fps: u16,
     pub hardware_decode: HardwareDecode,
+    /// Play the Mac's system audio (asks the Mac to send it).
+    pub audio: bool,
 }
 impl Drop for ConnectOptions {
     fn drop(&mut self) {
@@ -69,6 +71,8 @@ pub struct Backend {
     pub recycle: Arc<Mutex<Option<Vec<u8>>>>,
     /// Pictures the UI has drawn; diagnostics report presented fps from it.
     pub presented: Arc<AtomicU64>,
+    /// Volume and mute for the Mac's audio, shared with the audio thread.
+    pub audio: Arc<crate::audio::AudioControls>,
     pub transfers: crate::transfer::Client,
 }
 pub struct CommandSender {
@@ -148,6 +152,8 @@ pub struct ProbeReport {
     pub publish_ms: f64,
     /// Pictures the UI drew in this session.
     pub presented_frames: u64,
+    /// Audio pipeline counters, when audio was requested.
+    pub audio: Option<crate::audio::AudioReport>,
     pub media_diagnostics: String,
 }
 /// Input commands the backend can hold. A full queue cancels the session rather
@@ -167,6 +173,8 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
     let returned = recycle.clone();
     let presented = Arc::new(AtomicU64::new(0));
     let drawn = presented.clone();
+    let audio = Arc::new(crate::audio::AudioControls::default());
+    let audio_controls = audio.clone();
     let transfers = crate::transfer::Client::default();
     let transfer_worker = transfers.clone();
     std::thread::spawn(move || {
@@ -186,6 +194,7 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
                         transfers: &transfer_worker,
                         recycle: Some(&returned),
                         presented: Some(&drawn),
+                        audio: audio_controls.clone(),
                     },
                 );
                 *output.lock().unwrap() = None;
@@ -206,6 +215,7 @@ pub fn start(repaint: Arc<dyn Fn() + Send + Sync>) -> Backend {
         latest,
         recycle,
         presented,
+        audio,
         transfers,
     }
 }
@@ -221,6 +231,7 @@ struct SessionContext<'a> {
     transfers: &'a crate::transfer::Client,
     recycle: Option<&'a Mutex<Option<Vec<u8>>>>,
     presented: Option<&'a AtomicU64>,
+    audio: Arc<crate::audio::AudioControls>,
 }
 
 pub fn probe(
@@ -247,6 +258,7 @@ pub fn probe(
             transfers: &crate::transfer::Client::default(),
             recycle: None,
             presented: None,
+            audio: Arc::default(),
         },
     )
 }
@@ -295,6 +307,7 @@ fn run_session(
         width: opts.width,
         height: opts.height,
         fps: opts.fps,
+        audio: opts.audio,
     })?;
     // Negotiation is synchronous and uses protocol timeouts. Cancellation is
     // observed here after it returns; this is not immediate authentication abort.
@@ -313,6 +326,10 @@ fn run_session(
     let mut feedback = SrtcpSender::new(&connection.video_send_key)?;
     let mut heartbeat = SrtpSender::new(&connection.audio_send_key, connection.audio_ssrc)?;
     let mut depacketizer = Depacketizer::new(tiles);
+    // Its own thread; dropped with this function, which stops playback.
+    let audio = opts.audio.then(|| {
+        crate::audio::AudioPipeline::start(&connection.audio_receive_key, context.audio.clone())
+    });
     let mut report = ProbeReport {
         authenticated: true,
         width,
@@ -411,7 +428,15 @@ fn run_session(
         // The control UDP pinhole is kept alive and its incoming datagrams drained.
         for _ in 0..256 {
             match connection.control_socket.recv(&mut packet) {
-                Ok(_) => report.control_udp_packets += 1,
+                Ok(n) => {
+                    report.control_udp_packets += 1;
+                    // The Mac multiplexes its audio RTP with RTCP on this port.
+                    if let Some(audio) = &audio {
+                        if hp_media::audio::is_audio_rtp(&packet[..n]) {
+                            audio.offer(&packet[..n]);
+                        }
+                    }
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e.into()),
             }
@@ -671,6 +696,7 @@ fn run_session(
                 report.media_diagnostics = depacketizer.diagnostics();
                 report.presented_frames =
                     presented.map_or(0, |count| count.load(Ordering::Relaxed) - presented_base);
+                report.audio = audio.as_ref().map(crate::audio::AudioPipeline::report);
                 if let Ok(json) = serde_json::to_vec_pretty(&report) {
                     let temporary = path.with_extension("tmp");
                     if std::fs::write(&temporary, json).is_ok() {
@@ -681,6 +707,7 @@ fn run_session(
             last_diagnostics = Instant::now();
         }
         if limit.is_some_and(|limit| began.elapsed() >= limit) {
+            report.audio = audio.as_ref().map(crate::audio::AudioPipeline::report);
             report.media_sources = receiver.sources().len();
             report.media_diagnostics = depacketizer.diagnostics();
             return Ok(report);

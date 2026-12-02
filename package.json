@@ -1,6 +1,6 @@
 {
   "name": "macvnc",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "MacVNC by Anchor Sprint: native Rust HP client for macOS Screen Sharing",
   "keywords": [
     "vnc",

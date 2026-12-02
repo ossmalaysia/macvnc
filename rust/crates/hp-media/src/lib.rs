@@ -1,4 +1,5 @@
 //! Native Apple HP media. No desktop bytes or key material are logged.
+pub mod audio;
 mod compositor;
 mod decoder;
 mod depacketize;

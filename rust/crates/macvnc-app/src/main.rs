@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod audio;
 mod backend;
 mod discovery;
 mod input;
@@ -28,6 +29,9 @@ struct App {
     /// GPU (NVIDIA NVDEC) decoding for the next connection. Starts from
     /// MACVNC_HW_DECODE; not saved with the profile yet.
     gpu_decode: bool,
+    /// Ask the Mac for its system audio on the next connection. Starts from
+    /// MACVNC_AUDIO (on unless 0/off); not saved with the profile yet.
+    play_audio: bool,
     port: String,
     status: String,
     connected: bool,
@@ -109,6 +113,7 @@ impl App {
             profile,
             remember,
             gpu_decode: HardwareDecode::from_env() == HardwareDecode::Nvdec,
+            play_audio: audio_from_env(),
             port,
             status,
             connected: false,
@@ -285,6 +290,7 @@ impl App {
             } else {
                 HardwareDecode::Off
             },
+            audio: self.play_audio,
         }));
         // Remember also preserves the masked form value for explicit reconnects.
         // Profile::drop and Forget still clear it; persistence remains DPAPI-only.
@@ -661,6 +667,15 @@ fn typed(text: &str) -> Vec<Command> {
 /// Toolbar text for the network RTT. `unchanged_for` is how long the OS
 /// estimate has held the same value; past a threshold it is an old sample
 /// (for example a spike from a busy moment) rather than the current latency.
+/// MACVNC_AUDIO=0 (or off/false/no) starts with audio off; anything else, on.
+fn audio_from_env() -> bool {
+    !matches!(
+        std::env::var("MACVNC_AUDIO")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Ok("0" | "off" | "false" | "no")
+    )
+}
 fn rtt_label(rtt: Option<Duration>, unchanged_for: Duration) -> String {
     let Some(rtt) = rtt else {
         return "RTT —".into();
@@ -837,6 +852,28 @@ impl eframe::App for App {
                     self.release_input();
                     self.pending_paste.clear();
                     self.files.open = !self.files.open;
+                }
+                if self.connected && self.play_audio {
+                    let controls = &self.backend.audio;
+                    let muted = controls.muted();
+                    if ui
+                        .button(if muted { "Unmute" } else { "Mute" })
+                        .on_hover_text("Mac sound. Audio is the AAC-ELD core only, so very high frequencies are missing.")
+                        .clicked()
+                    {
+                        controls.set_muted(!muted);
+                    }
+                    let mut volume = controls.volume();
+                    if ui
+                        .add_enabled(
+                            !muted,
+                            egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false),
+                        )
+                        .on_hover_text("Volume")
+                        .changed()
+                    {
+                        controls.set_volume(volume);
+                    }
                 }
                 if self.connected && !self.modifiers.is_empty() {
                     ui.label(input::held_label(&self.modifiers)).on_hover_text(
@@ -1057,6 +1094,15 @@ impl eframe::App for App {
                                 ui.label(
                                     egui::RichText::new(
                                         "Fit window resizes the Mac display to match this window, up to 3840 × 2160.",
+                                    )
+                                    .small()
+                                    .weak(),
+                                );
+                                ui.add_space(8.0);
+                                ui.checkbox(&mut self.play_audio, "Play Mac audio");
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Plays the Mac's sound through this PC's default output. High frequencies are reduced for now. Applies to the next connection.",
                                     )
                                     .small()
                                     .weak(),
@@ -1294,6 +1340,7 @@ fn live_smoke(args: &[String]) -> anyhow::Result<()> {
             height: 1080,
             fps: 60,
             hardware_decode: HardwareDecode::from_env(),
+            audio: audio_from_env(),
         },
         seconds,
         args.iter().any(|arg| arg == "--simulate-video-loss"),

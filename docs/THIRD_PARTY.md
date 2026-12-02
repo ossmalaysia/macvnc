@@ -13,7 +13,8 @@ The Rust implementation was newly written in this repository. Its authors
 inspected this repository's protocol implementation and the
 [iShareScreen project](https://github.com/renegadelink/iShareScreen), including
 `proxy/media/nalu.py`, `proxy/media/hevc.py`, `proxy/session.py`,
-`proxy/protocol/burst.py`, and `frontend/desktop/gpu.py`. That upstream project
+`proxy/protocol/burst.py`, `frontend/desktop/gpu.py`, and, for audio,
+`proxy/media/aac_eld.py` and `proxy/protocol/offers.py`. That upstream project
 is licensed AGPL-3.0-or-later. Its findings informed Apple packet framing,
 decoder state sharing, codec negotiation and band placement. The older local
 native modules describe portions as ports of that reference.
@@ -33,6 +34,9 @@ See [LICENSING.md](../LICENSING.md) for the proposed future business model;
 its proposed restrictions do not change upstream license rights.
 
 SRTP uses established RustCrypto implementations of the RFC 3711 primitives.
+Audio playback uses the Apache-2.0 `cpal` crate (WASAPI on Windows); it is
+vendored with its license like the other Cargo dependencies. Audio decoding uses
+the AAC decoder in the same LGPL FFmpeg build; no AAC library is added.
 The FFmpeg adapter was written against the public FFmpeg 7 and FFmpeg 8 headers. Its small
 red HEVC test image was generated locally; it contains no captured desktop.
 

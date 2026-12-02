@@ -59,6 +59,14 @@ or independent security audit is claimed.
   native code outside this project's control. The app preloads `nvcuda.dll` and
   `nvcuvid.dll` from System32 only, so FFmpeg's driver loader cannot pick up a
   planted copy from the working directory or PATH.
+- Mac audio ("Play Mac audio", on by default) adds one untrusted input: AAC-ELD
+  RTP from the Mac on UDP 5900. Each packet must pass SRTP authentication and the
+  replay window with its own key before FFmpeg's AAC decoder sees it. Access
+  units over 1500 bytes are rejected, decoded samples are bounded and clamped,
+  the queue to the audio thread holds 64 packets, and the playout buffer is
+  capped at 250 ms. Decoding runs on its own thread. Turning the option off
+  makes the Mac send no audio (sub-floor bitrate in the offer), so no audio
+  packet reaches the decoder. No microphone or local audio is captured or sent.
 - The reverse-engineered protocol can change with macOS updates. Authentication,
   playback, input and recovery need separate live validation; passing offline
   tests does not establish interoperability or security on every Mac.

@@ -25,7 +25,13 @@ fn b(n: u64, value: &[u8]) -> Vec<u8> {
     ]
     .concat()
 }
-fn offer(mode: u64, ssrc: u32) -> Result<Vec<u8>> {
+/// Audio offer field 4 is Apple's requested audio bitrate, a tier selector:
+/// Apple's own viewer sends 24191, which selects the one system-audio tier
+/// (AAC-ELD, about 21 kbps). A value below the tier floor (about 5 kbps)
+/// makes the Mac send no audio. The audio section itself is mandatory.
+pub(crate) const AUDIO_BITRATE_ON: u64 = 24191;
+pub(crate) const AUDIO_BITRATE_OFF: u64 = 1000;
+fn offer(mode: u64, ssrc: u32, audio: bool) -> Result<Vec<u8>> {
     let desc = if mode == 7 {
         let r = [v(1, 1), v(2, 1), v(3, 50115), v(4, 0)].concat();
         let alt = [v(1, 1), v(2, 2), v(3, 50115), v(4, 0)].concat();
@@ -67,7 +73,14 @@ fn offer(mode: u64, ssrc: u32) -> Result<Vec<u8>> {
                 v(1, ssrc as u64),
                 v(2, 0),
                 v(3, 0),
-                v(4, 1000),
+                v(
+                    4,
+                    if audio {
+                        AUDIO_BITRATE_ON
+                    } else {
+                        AUDIO_BITRATE_OFF
+                    },
+                ),
                 v(5, 0),
                 v(6, 0),
             ]
@@ -128,6 +141,7 @@ fn offer(mode: u64, ssrc: u32) -> Result<Vec<u8>> {
     Value::Dictionary(dict).to_writer_binary(&mut out)?;
     Ok(out)
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn media_options(
     ssrc: u32,
     send: &[u8; 46],
@@ -135,9 +149,11 @@ pub(crate) fn media_options(
     fps: u16,
     audio_ssrc: u32,
     audio_send: &[u8; 46],
+    audio_receive: &[u8; 46],
+    audio_enabled: bool,
 ) -> Result<Vec<u8>> {
-    let audio = offer(8, audio_ssrc)?;
-    let video = offer(7, ssrc)?;
+    let audio = offer(8, audio_ssrc, audio_enabled)?;
+    let video = offer(7, ssrc, false)?;
     let size = audio.len() + video.len() + 0xd8;
     let mut out = vec![0; size + 4];
     out[0] = 0x1c;
@@ -147,7 +163,10 @@ pub(crate) fn media_options(
     put16(&mut out, 10, audio.len() as u16);
     put16(&mut out, 12, video.len() as u16);
     crate::os_random(&mut out[0x14..0x80])?;
+    // Audio key 1 protects viewer → Mac packets (the heartbeat); key 2
+    // protects the Mac's audio RTP to this viewer.
     out[0x24..0x52].copy_from_slice(audio_send);
+    out[0x52..0x80].copy_from_slice(audio_receive);
     out[0x80..0x80 + audio.len()].copy_from_slice(&audio);
     let p = 0x80 + audio.len();
     out[p..p + 46].copy_from_slice(send);
@@ -223,7 +242,7 @@ mod tests {
     #[test]
     fn hevc_offer_uses_apple_output_mapping_not_bank_label() {
         use std::io::{Cursor, Read};
-        let plist = Value::from_reader(Cursor::new(offer(7, 42).unwrap())).unwrap();
+        let plist = Value::from_reader(Cursor::new(offer(7, 42, false).unwrap())).unwrap();
         let compressed = plist.as_dictionary().unwrap()["avcMediaStreamNegotiatorMediaBlob"]
             .as_data()
             .unwrap();
@@ -269,11 +288,16 @@ mod tests {
     #[test]
     fn media_layout() {
         use std::io::{Cursor, Read};
-        let b = media_options(123, &[1; 46], &[2; 46], 60, 321, &[3; 46]).unwrap();
+        let b = media_options(123, &[1; 46], &[2; 46], 60, 321, &[3; 46], &[4; 46], false).unwrap();
         assert_eq!(
             &b[0x24..0x52],
             &[3; 46],
             "audio heartbeat key must match the negotiated audio send key"
+        );
+        assert_eq!(
+            &b[0x52..0x80],
+            &[4; 46],
+            "Mac audio RTP is protected with the second audio key"
         );
         assert_eq!(b[0], 28);
         let a = u16::from_be_bytes([b[10], b[11]]) as usize;
@@ -299,11 +323,36 @@ mod tests {
         );
         assert_eq!(
             audio_fields.iter().find(|f| f.0 == 4).unwrap().1,
-            Some(1000),
-            "heartbeat negotiation does not enable system-audio recording"
+            Some(AUDIO_BITRATE_OFF),
+            "audio off asks for a sub-floor bitrate, so the Mac sends no audio"
         );
         assert_eq!(&b[0x80 + a..0x80 + a + 46], &[1; 46]);
         assert_eq!(&b[0x80 + a + 46..0x80 + a + 92], &[2; 46]);
+    }
+    #[test]
+    fn audio_on_requests_apple_system_audio_tier() {
+        use std::io::{Cursor, Read};
+        let b = media_options(1, &[1; 46], &[2; 46], 30, 2, &[3; 46], &[4; 46], true).unwrap();
+        let a = u16::from_be_bytes([b[10], b[11]]) as usize;
+        let plist = Value::from_reader(Cursor::new(&b[0x80..0x80 + a])).unwrap();
+        let compressed = plist.as_dictionary().unwrap()["avcMediaStreamNegotiatorMediaBlob"]
+            .as_data()
+            .unwrap();
+        let mut proto = Vec::new();
+        flate2::read::ZlibDecoder::new(compressed)
+            .read_to_end(&mut proto)
+            .unwrap();
+        let config = crate::metadata::fields(&proto)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.0 == 3)
+            .unwrap()
+            .2;
+        let fields = crate::metadata::fields(config).unwrap();
+        assert_eq!(
+            fields.iter().find(|f| f.0 == 4).unwrap().1,
+            Some(AUDIO_BITRATE_ON)
+        );
     }
     #[test]
     fn display_dimensions() {

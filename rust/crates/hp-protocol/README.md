@@ -16,9 +16,17 @@ with audio disabled: PT 101, payload `00 68 34 00`, protected using
 video after about 30 seconds despite valid RTCP receiver reports. The heartbeat
 does not capture or transmit local microphone/audio content.
 
+`ConnectOptions::audio` controls the Mac's system audio. The audio offer is
+mandatory; its field 4 is Apple's requested bitrate, a tier selector: 24191
+(Apple's own viewer) selects the one system-audio tier, and 1000 is below the
+tier floor, so the Mac sends no audio. The offer carries two audio keys:
+`audio_send_key` at +0x24 (viewer → Mac, the heartbeat) and
+`audio_receive_key` at +0x52 (Mac → viewer). The Mac's AAC-ELD RTP (payload
+type 101) arrives on `control_socket`, multiplexed with RTCP.
+
 `connect` only succeeds after a bounded media answer supplies validated canvas
 geometry. Read the actual tile count from `stream_config`. The offer selects
-HEVC with one independently decodable full-screen picture, disables audio and
+HEVC with one independently decodable full-screen picture, disables
 LTR acknowledgements, and requests 30 or 60 FPS. Asking for one tile preserves
 the HP/SRTP transport while avoiding Apple's four-stream cross-tile references,
 which can decode without reported errors yet composite into corrupted regions.
