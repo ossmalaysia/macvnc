@@ -32,6 +32,8 @@ pub struct ConnectOptions {
     pub width: u16,
     pub height: u16,
     pub fps: u16,
+    /// Ask the Mac to send its system audio (AAC-ELD RTP on UDP 5900).
+    pub audio: bool,
 }
 impl Drop for ConnectOptions {
     fn drop(&mut self) {
@@ -58,6 +60,8 @@ pub struct HpConnection {
     pub video_receive_key: [u8; 46],
     pub video_ssrc: u32,
     pub audio_send_key: [u8; 46],
+    /// Protects the Mac's audio RTP. Present even when audio is off.
+    pub audio_receive_key: [u8; 46],
     pub audio_ssrc: u32,
     pub stream_config: Option<metadata::StreamConfig>,
     update_outstanding: bool,
@@ -103,6 +107,7 @@ impl Drop for HpConnection {
         self.video_send_key.zeroize();
         self.video_receive_key.zeroize();
         self.audio_send_key.zeroize();
+        self.audio_receive_key.zeroize();
         let _ = self.tcp.shutdown(std::net::Shutdown::Both);
     }
 }
@@ -239,6 +244,8 @@ impl HpConnection {
         let audio_ssrc = rand::random();
         let mut audio_send_key = Zeroizing::new([0; 46]);
         os_random(&mut *audio_send_key)?;
+        let mut audio_receive_key = Zeroizing::new([0; 46]);
+        os_random(&mut *audio_receive_key)?;
         // Leave the metadata records buffered in TCP: the persistent parser drains
         // them alongside media, so no fixed pre-stream delay loses the first IDR.
         video_socket.send(&[0])?;
@@ -250,6 +257,8 @@ impl HpConnection {
             options.fps,
             audio_ssrc,
             &audio_send_key,
+            &audio_receive_key,
+            options.audio,
         )?);
         tcp.write_all(&records.encrypt(&media_offer)?)?;
         tcp.set_read_timeout(None)?;
@@ -273,6 +282,7 @@ impl HpConnection {
             video_ssrc,
             audio_ssrc,
             audio_send_key: *audio_send_key,
+            audio_receive_key: *audio_receive_key,
             stream_config: None,
             update_outstanding: true,
             media_offer,

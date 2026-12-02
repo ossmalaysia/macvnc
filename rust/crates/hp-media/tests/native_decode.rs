@@ -270,6 +270,37 @@ fn nvdec_reports_pictures_below_its_minimum_size() {
     );
 }
 
+/// The AAC-ELD core configuration must open in the LGPL FFmpeg build. Real
+/// Apple audio is not committed; a synthetic ELD fixture is tracked in #39.
+#[test]
+#[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
+fn aac_eld_core_decoder_opens_and_handles_silence_and_garbage() {
+    use hp_media::audio::{AacEldDecoder, CHANNELS, FRAME_SAMPLES};
+    let mut decoder = AacEldDecoder::new().expect("FFmpeg must accept the ELD core configuration");
+    assert!(matches!(decoder.ffmpeg_release(), 7 | 8));
+    let silence = decoder.decode(&[0, 0, 0, 0]).unwrap();
+    assert_eq!(silence.len(), FRAME_SAMPLES * CHANNELS);
+    assert!(silence.iter().all(|s| *s == 0.0));
+    // Random bytes must fail cleanly or decode to bounded samples, never panic.
+    let mut state = 0x2545_f491_u32;
+    for _ in 0..64 {
+        let noise: Vec<u8> = (0..40)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        if let Ok(pcm) = decoder.decode(&noise) {
+            assert!(pcm.len() <= 4 * FRAME_SAMPLES * CHANNELS);
+            assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        }
+    }
+    assert!(decoder.decode(&[]).is_err());
+    assert!(decoder.decode(&vec![1; 4096]).is_err());
+}
+
 #[test]
 #[ignore = "requires FFmpeg 7 or 8 shared libraries in MACVNC_FFMPEG_DIR"]
 fn software_preference_never_opens_hardware() {

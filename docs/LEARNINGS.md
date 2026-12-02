@@ -86,6 +86,8 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   it; make synthetic 4:4:4 fixtures with `hevc_nvenc -profile:v rext -pix_fmt yuv444p`.
 - CI runs `native_decode -- --ignored` on GPU-less runners: hardware tests must skip when the
   driver DLL is absent (`MACVNC_REQUIRE_NVDEC=1` turns the skip into a failure on a GPU machine).
+- Git Bash rewrites `rev:path/with/slashes` arguments (`git show origin/main:.github/…` fails as
+  `origin\main;.github\…`); set `MSYS_NO_PATHCONV=1` for such commands.
 - Cargo is not on the Bash PATH on the Windows dev machine; call `~/.cargo/bin/cargo.exe`. Its
   build output goes to the repository-root `target/`, not `rust/target/` — check `cargo metadata`.
 - Run `package-rust.ps1` with `pwsh`, not Windows PowerShell 5: under `$ErrorActionPreference='Stop'`
@@ -110,6 +112,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   `access_units`/s but `composed_updates`/s is far lower and one thread is near 100%, the cost is
   after decode (swscale, RGBA copies, snapshot scans on the session thread), not the decoder — NVDEC
   does not help there. Rising `dropped`/`suppressed_pictures` then follow from the busy receive loop.
+- Apple HP audio is AAC-ELD with low-delay SBR (PT 101, port 5900). FFmpeg (master, 2026-11) rejects
+  LD-SBR with `AVERROR_PATCHWELCOME` and the Media Foundation AAC decoder has no ELD, so neither
+  decodes it full-band; check the codec before planning a decoder.
 
 ## Installer and releases
 
@@ -126,7 +131,20 @@ until this file changes. Promote anything that changes _how_ agents work into AG
 - `main` requires an approving review and the PR author cannot approve; an agent-opened PR is
   authored by the owner, so hand the merge to the owner (`gh pr merge --squash --admin`) — never
   bypass the rule with `--admin` yourself.
+- Actions allow only selected actions with SHA pins (`efb3536…` for `softprops/action-gh-release`);
+  a Dependabot pin bump of a non-GitHub action makes `release.yml` fail with `startup_failure` (0 jobs)
+  at release time, not in PR CI. The allowlist is set at the ossmalaysia org level (the repo API returns
+  409): add the new SHA there, keeping old pins, when merging such a bump.
 - After a squash merge, restart the branch from `origin/main` and reconnect it with
   `git merge -s ours origin/<branch>` instead of force-pushing (force-push is blocked).
 - Check a published release end to end: assets present, `SHA256SUMS.txt` matches the downloaded
-  installer, and `package::parse_release` offers it to the previous version.
+  installer (the file has CRLF endings: strip `\r` before `sha256sum -c`, or compare with the asset
+  `digest` from `gh release view --json assets`), and `package::parse_release` offers it to the
+  previous version.
+- Audio on UDP 5900 can carry more than one RTP source (SSRC). One sequence tracker across
+  sources reads the other source's numbers as "late" and drops good packets (36 % in the first
+  live run): select and track one SSRC, and count the others in diagnostics.
+- In the REPL's Git Bash, `cargo` is not on `PATH`: call `"/c/Users/<user>/.cargo/bin/cargo.exe"`
+  from `cd /d/dev/vnc-client`. Bringing a WIP branch up to date with `git stash -u`,
+  `git merge --ff-only origin/main`, `git stash pop` leaves the files staged after a conflict:
+  resolve, then `git reset`, and drop the stash only after the build passes.

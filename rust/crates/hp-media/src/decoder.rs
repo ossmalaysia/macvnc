@@ -168,11 +168,11 @@ unsafe extern "C" fn count_reference_error(
     }
 }
 #[repr(C)]
-struct Packet {
+pub(crate) struct Packet {
     buf: *mut c_void,
-    pts: i64,
-    dts: i64,
-    data: *mut u8,
+    pub(crate) pts: i64,
+    pub(crate) dts: i64,
+    pub(crate) data: *mut u8,
     size: c_int,
 }
 /// `AVFrame` prefix up to `pts` in FFmpeg 7 (`FF_API_FRAME_KEY` still set).
@@ -214,12 +214,13 @@ const _: () = {
     assert!(offset_of!(FrameV7, pts) == 136 && offset_of!(FrameV8, pts) == 136);
 };
 /// The fields the adapter reads, copied out of the release-specific layout.
-struct FrameView {
-    data: [*mut u8; 8],
+pub(crate) struct FrameView {
+    pub(crate) data: [*mut u8; 8],
     linesize: [c_int; 8],
     width: c_int,
     height: c_int,
-    format: c_int,
+    pub(crate) nb_samples: c_int,
+    pub(crate) format: c_int,
     pts: i64,
 }
 macro_rules! frame_view {
@@ -229,29 +230,30 @@ macro_rules! frame_view {
             linesize: $f.linesize,
             width: $f.width,
             height: $f.height,
+            nb_samples: $f.nb_samples,
             format: $f.format,
             pts: $f.pts,
         }
     };
 }
-type Ctx = *mut c_void;
-struct Api {
+pub(crate) type Ctx = *mut c_void;
+pub(crate) struct Api {
     _libs: Vec<Library>,
     abi: Abi,
-    find: unsafe extern "C" fn(*const c_char) -> *const c_void,
-    alloc: unsafe extern "C" fn(*const c_void) -> Ctx,
-    open: unsafe extern "C" fn(Ctx, *const c_void, *mut Ctx) -> c_int,
-    free: unsafe extern "C" fn(*mut Ctx),
-    send: unsafe extern "C" fn(Ctx, *const Packet) -> c_int,
-    receive: unsafe extern "C" fn(Ctx, Ctx) -> c_int,
-    packet_alloc: unsafe extern "C" fn() -> *mut Packet,
-    packet_new: unsafe extern "C" fn(*mut Packet, c_int) -> c_int,
-    packet_free: unsafe extern "C" fn(*mut *mut Packet),
-    frame_alloc: unsafe extern "C" fn() -> Ctx,
-    frame_free: unsafe extern "C" fn(*mut Ctx),
-    frame_unref: unsafe extern "C" fn(Ctx),
-    opt: unsafe extern "C" fn(Ctx, *const c_char, i64, c_int) -> c_int,
-    sws_get: unsafe extern "C" fn(
+    pub(crate) find: unsafe extern "C" fn(*const c_char) -> *const c_void,
+    pub(crate) alloc: unsafe extern "C" fn(*const c_void) -> Ctx,
+    pub(crate) open: unsafe extern "C" fn(Ctx, *const c_void, *mut Ctx) -> c_int,
+    pub(crate) free: unsafe extern "C" fn(*mut Ctx),
+    pub(crate) send: unsafe extern "C" fn(Ctx, *const Packet) -> c_int,
+    pub(crate) receive: unsafe extern "C" fn(Ctx, Ctx) -> c_int,
+    pub(crate) packet_alloc: unsafe extern "C" fn() -> *mut Packet,
+    pub(crate) packet_new: unsafe extern "C" fn(*mut Packet, c_int) -> c_int,
+    pub(crate) packet_free: unsafe extern "C" fn(*mut *mut Packet),
+    pub(crate) frame_alloc: unsafe extern "C" fn() -> Ctx,
+    pub(crate) frame_free: unsafe extern "C" fn(*mut Ctx),
+    pub(crate) frame_unref: unsafe extern "C" fn(Ctx),
+    pub(crate) opt: unsafe extern "C" fn(Ctx, *const c_char, i64, c_int) -> c_int,
+    pub(crate) sws_get: unsafe extern "C" fn(
         Ctx,
         c_int,
         c_int,
@@ -264,7 +266,7 @@ struct Api {
         Ctx,
         *const f64,
     ) -> Ctx,
-    sws_scale: unsafe extern "C" fn(
+    pub(crate) sws_scale: unsafe extern "C" fn(
         Ctx,
         *const *const u8,
         *const c_int,
@@ -273,10 +275,14 @@ struct Api {
         *const *mut u8,
         *const c_int,
     ) -> c_int,
-    sws_free: unsafe extern "C" fn(Ctx),
+    pub(crate) sws_free: unsafe extern "C" fn(Ctx),
+    pub(crate) par_alloc: unsafe extern "C" fn() -> Ctx,
+    pub(crate) par_free: unsafe extern "C" fn(*mut Ctx),
+    pub(crate) par_to_context: unsafe extern "C" fn(Ctx, Ctx) -> c_int,
+    pub(crate) malloc_zeroed: unsafe extern "C" fn(usize) -> *mut c_void,
 }
 impl Api {
-    unsafe fn load() -> Result<Self> {
+    pub(crate) unsafe fn load() -> Result<Self> {
         let dir = std::env::var_os("MACVNC_FFMPEG_DIR")
             .map(PathBuf::from)
             .or_else(|| std::env::current_exe().ok()?.parent().map(PathBuf::from))
@@ -331,13 +337,20 @@ impl Api {
             sws_get: sym!(s, "sws_getCachedContext"),
             sws_scale: sym!(s, "sws_scale"),
             sws_free: sym!(s, "sws_freeContext"),
+            par_alloc: sym!(c, "avcodec_parameters_alloc"),
+            par_free: sym!(c, "avcodec_parameters_free"),
+            par_to_context: sym!(c, "avcodec_parameters_to_context"),
+            malloc_zeroed: sym!(u, "av_mallocz"),
             abi,
             _libs: libs,
         })
     }
 }
 impl Api {
-    unsafe fn frame_view(&self, frame: Ctx) -> FrameView {
+    pub(crate) fn release(&self) -> u32 {
+        self.abi.release
+    }
+    pub(crate) unsafe fn frame_view(&self, frame: Ctx) -> FrameView {
         if self.abi.release >= 8 {
             frame_view!(&*frame.cast::<FrameV8>())
         } else {

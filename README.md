@@ -1,4 +1,4 @@
-# MacVNC v0.1.14 — native Rust HP client
+# MacVNC v0.1.15 — native Rust HP client
 
 Developed by [Anchor Sprint](https://anchorsprint.com).
 
@@ -135,8 +135,12 @@ Text clipboard works both ways. Copy on the Mac and the text lands on the
 Windows clipboard (the status line says "Copied from Mac"); pasting it back
 into the session uses the Mac's own pasteboard. Windows → Mac paste types the
 text in. Images and files are not synchronised. Experimental
-file transfer controls are available below. Audio is not implemented yet
-([#39](https://github.com/ossmalaysia/macvnc/issues/39)).
+file transfer controls are available below. **Play Mac audio** (on by default)
+plays the Mac's sound through the default Windows output, with Mute and a
+volume slider in the toolbar. It is experimental: FFmpeg cannot decode Apple's
+low-delay SBR yet, so high frequencies are missing
+([#39](https://github.com/ossmalaysia/macvnc/issues/39),
+[audio plan](docs/AUDIO_PLAN.md)).
 
 **Use GPU decoding (NVIDIA)** on the connect screen is an opt-in NVDEC video decoder for
 Turing or newer NVIDIA GPUs. It is off by default and falls back to software decoding
@@ -178,10 +182,10 @@ interoperability work.
   compatible upstream upgrades; see the dependency notes in [SECURITY.md](SECURITY.md).
 
 - [ ] **Remote audio playback:** play the Mac's system audio through the Windows
-  client, including YouTube on the Mac mini. Currently the client sends an audio
-  heartbeat to maintain the HP session but does not decode or play received audio.
-  Add authenticated audio reception, decoding, bounded playback buffering,
-  audio/video synchronization, and mute/volume controls. Validate audible YouTube
+  client, including YouTube on the Mac mini. Done (experimental): authenticated
+  audio reception, AAC-ELD core decoding, bounded playback buffering, and
+  mute/volume controls. Still open: full-band decoding (low-delay SBR) and a
+  measured audio/video synchronization check. Validate audible YouTube
   playback, synchronization, and clean audio shutdown/restart on disconnect and
   reconnect using an authorized live session. Tracked in
   [#39](https://github.com/ossmalaysia/macvnc/issues/39).

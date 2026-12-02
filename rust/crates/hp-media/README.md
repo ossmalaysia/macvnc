@@ -24,6 +24,19 @@ hold every picture until the next one arrives. NVDEC conceals missing
 references silently, so `take_reference_errors` stays 0 on that path.
 Decoder errors do not flush the shared reference buffer.
 
+`audio` handles the Mac's system audio: RTP payload type 101, one raw AAC-ELD
+access unit per 10 ms packet, 48 kHz stereo. Apple signals low-delay SBR, which
+FFmpeg rejects (`AVERROR_PATCHWELCOME`, checked to master 2026-11) and the
+Media Foundation AAC decoder does not support. `AacEldDecoder` therefore gives
+FFmpeg Apple's AudioSpecificConfig with `ldSbrPresentFlag` cleared
+(`f8 e6 50 00`); FFmpeg's ELD frame decoder skips the SBR bits that follow the
+core, so the output is the band-limited core. It is configured through
+`AVCodecParameters` (a prefix that is the same in FFmpeg 7 and 8), so no
+`AVCodecContext` offsets are written. `SequenceTracker`, `PlayoutBuffer`
+(60 ms start, 250 ms cap) and `LinearResampler` are pure and unit-tested.
+Protocol facts come from iShareScreen `proxy/media/aac_eld.py` and
+`proxy/protocol/offers.py`.
+
 Groups are bounded by time, bytes, packet count, and source count. Marker
 packets are held briefly so reordered earlier fragments can arrive. Incomplete
 fragment units and sequence gaps are discarded. The caller should rate-limit

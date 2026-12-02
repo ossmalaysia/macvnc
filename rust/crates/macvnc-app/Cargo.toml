@@ -1,6 +1,6 @@
 [package]
 name = "macvnc-app"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "MacVNC High Performance Screen Sharing client"
@@ -27,5 +27,9 @@ anyhow = "1"
 hp-protocol = { path = "../hp-protocol" }
 hp-media = { path = "../hp-media" }
 
+# windows-sys: Bonjour discovery adapters (issue #41).
+# cpal: WASAPI playback of the Mac's system audio (issue #39). Windows only, so
+# the Linux and macOS checks do not need ALSA or CoreAudio development packages.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
+cpal = "0.18"
