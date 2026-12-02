@@ -93,6 +93,9 @@ until this file changes. Promote anything that changes _how_ agents work into AG
   `xdotool windowsize` plus `import -window root` gives a resize/scroll screenshot.
 - egui is pinned at 0.31: `Button::selectable`/`right_text` don't exist yet — use
   `Button::new(..).selected(..).shortcut_text(..)`. Check the pinned version's API, not the latest docs.
+- SonarCloud flags any function above cognitive complexity 30 as CRITICAL even when the gate
+  passes; split nested FFI list walks (buffer call / list walk / per-entry helper) up front.
+  Read its findings via `sonarcloud.io/api/issues/search?componentKeys=ossmalaysia_macvnc&pullRequest=N`.
 - The Windows clippy check needs `gcc-mingw-w64-x86-64` (ring's build script); in a fresh Linux
   container install it with apt before reading a ring build failure as a code problem.
 

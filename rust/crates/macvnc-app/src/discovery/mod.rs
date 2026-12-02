@@ -149,7 +149,7 @@ impl Discovery {
 fn lock(shared: &Mutex<Snapshot>) -> std::sync::MutexGuard<'_, Snapshot> {
     shared
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn scan() -> io::Result<Vec<NearbyMac>> {
@@ -209,69 +209,92 @@ fn open(interface: Ipv4Addr) -> io::Result<UdpSocket> {
 /// even when the default multicast route points at a VPN or virtual adapter.
 #[cfg(windows)]
 fn interface_addresses() -> Vec<Ipv4Addr> {
+    let mut found = windows_adapters::ipv4_addresses().unwrap_or_default();
+    found.truncate(MAX_INTERFACES);
+    if found.is_empty() {
+        found.push(Ipv4Addr::UNSPECIFIED);
+    }
+    found
+}
+
+#[cfg(windows)]
+mod windows_adapters {
+    use std::net::Ipv4Addr;
     use windows_sys::Win32::{
         Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR},
         NetworkManagement::{
             IpHelper::{
                 GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
                 GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+                IP_ADAPTER_UNICAST_ADDRESS_LH,
             },
             Ndis::IfOperStatusUp,
         },
         Networking::WinSock::{AF_INET, SOCKADDR_IN},
     };
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut size: u32 = 16 * 1024;
-    for _ in 0..3 {
-        // u64 storage keeps the adapter structures 8-byte aligned.
-        let mut storage = vec![0u64; (size as usize).div_ceil(8)];
-        // SAFETY: `storage` is writable for `size` bytes and outlives every
-        // pointer read below; the API only writes within `size`.
-        let status = unsafe {
-            GetAdaptersAddresses(
-                AF_INET as u32,
-                flags,
-                std::ptr::null(),
-                storage.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        if status == ERROR_BUFFER_OVERFLOW && size as usize <= 1024 * 1024 {
-            continue;
-        }
-        if status != NO_ERROR {
-            break;
-        }
+
+    /// IPv4 addresses of adapters that are up, excluding loopback.
+    pub fn ipv4_addresses() -> Option<Vec<Ipv4Addr>> {
+        let storage = adapter_list()?;
         let mut found = Vec::new();
         let mut adapter = storage.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        // SAFETY: the list and its unicast entries live inside `storage`, as
-        // returned by a successful GetAdaptersAddresses call.
-        unsafe {
-            while let Some(entry) = adapter.as_ref() {
-                if entry.OperStatus == IfOperStatusUp && entry.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-                    let mut unicast = entry.FirstUnicastAddress.cast_const();
-                    while let Some(address) = unicast.as_ref() {
-                        let raw = address.Address.lpSockaddr;
-                        if !raw.is_null() && (*raw).sa_family == AF_INET {
-                            let sin = &*raw.cast::<SOCKADDR_IN>();
-                            let ip = Ipv4Addr::from(sin.sin_addr.S_un.S_addr.to_ne_bytes());
-                            if !ip.is_loopback() && !found.contains(&ip) {
-                                found.push(ip);
-                            }
-                        }
-                        unicast = address.Next.cast_const();
-                    }
-                }
-                adapter = entry.Next.cast_const();
+        // SAFETY: the list lives inside `storage`, as returned by a
+        // successful GetAdaptersAddresses call, and `storage` outlives it.
+        while let Some(entry) = unsafe { adapter.as_ref() } {
+            if entry.OperStatus == IfOperStatusUp && entry.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                // SAFETY: as above; the unicast list is part of `storage`.
+                unsafe { push_unicast(entry.FirstUnicastAddress, &mut found) };
+            }
+            adapter = entry.Next.cast_const();
+        }
+        Some(found)
+    }
+
+    /// Calls GetAdaptersAddresses, growing the buffer when it asks to.
+    fn adapter_list() -> Option<Vec<u64>> {
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size: u32 = 16 * 1024;
+        for _ in 0..3 {
+            // u64 storage keeps the adapter structures 8-byte aligned.
+            let mut storage = vec![0u64; (size as usize).div_ceil(8)];
+            // SAFETY: `storage` is writable for `size` bytes; the API only
+            // writes within `size`.
+            let status = unsafe {
+                GetAdaptersAddresses(
+                    AF_INET as u32,
+                    flags,
+                    std::ptr::null(),
+                    storage.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            match status {
+                NO_ERROR => return Some(storage),
+                ERROR_BUFFER_OVERFLOW if size as usize <= 1024 * 1024 => continue,
+                _ => return None,
             }
         }
-        found.truncate(MAX_INTERFACES);
-        if !found.is_empty() {
-            return found;
-        }
-        break;
+        None
     }
-    vec![Ipv4Addr::UNSPECIFIED]
+
+    /// # Safety
+    /// `unicast` must be null or the head of a valid unicast address list.
+    unsafe fn push_unicast(
+        mut unicast: *mut IP_ADAPTER_UNICAST_ADDRESS_LH,
+        found: &mut Vec<Ipv4Addr>,
+    ) {
+        while let Some(address) = unsafe { unicast.as_ref() } {
+            let raw = address.Address.lpSockaddr;
+            if !raw.is_null() && unsafe { (*raw).sa_family } == AF_INET {
+                let sin = unsafe { &*raw.cast::<SOCKADDR_IN>() };
+                let ip = Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
+                if !ip.is_loopback() && !found.contains(&ip) {
+                    found.push(ip);
+                }
+            }
+            unicast = address.Next;
+        }
+    }
 }
 
 /// Other platforms (development builds) use the default multicast route.
